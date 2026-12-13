@@ -89,7 +89,7 @@ History is kept in `~/.local/state/restore-drill/history.db`. Use `--db` to put 
 
 ## Status
 
-v0.1, early. The 40 tests cover every source, check and report, plus the CLI. Restic, Borg, Kopia and
+v0.1, early. The 42 tests cover every source, check and report, plus the CLI. Restic, Borg, Kopia and
 Docker are tested against stand-in scripts that mimic their arguments and JSON output, not yet against the real binaries.
 
 ## Development

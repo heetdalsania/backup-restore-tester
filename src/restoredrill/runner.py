@@ -92,6 +92,9 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
         except backends.RestoreError as e:
             result.error = f"restore failed: {e}"
             return result
+        except Exception as e:  # an unexpected failure is still a failed drill, never a crash
+            result.error = f"restore failed: {type(e).__name__}: {e}"
+            return result
         snap = restored.snapshot
         result.snapshot_id = snap.id
         if snap.time:

@@ -141,6 +141,26 @@ def test_corrupt_tar_fails_cleanly(tmp_path):
     assert not r.ok and "restore failed" in r.error
 
 
+def test_truncated_tgz_fails_cleanly(tmp_path, source_tree):
+    (source_tree / "big.bin").write_bytes(os.urandom(400_000))
+    whole = make_tar(source_tree, tmp_path / "whole.tgz")
+    cut = tmp_path / "cut.tgz"
+    cut.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
+    (d,) = drill_from(f'[drill.a]\nsource="tar"\npath="{cut}"\n', tmp_path)
+    r = run_drill(d)
+    assert not r.ok and "EOFError" in r.error
+
+
+def test_unexpected_backend_exception_is_a_failure(tmp_path, monkeypatch, source_tree):
+    def boom(drill, target):
+        raise KeyError("surprise")
+
+    monkeypatch.setitem(backends.BACKENDS, "dir", boom)
+    (d,) = drill_from(f'[drill.a]\nsource="dir"\npath="{source_tree}"\n', tmp_path)
+    r = run_drill(d)
+    assert not r.ok and "KeyError" in r.error
+
+
 def test_tar_path_traversal_is_blocked(tmp_path):
     evil = tmp_path / "evil.tar"
     payload = tmp_path / "payload"

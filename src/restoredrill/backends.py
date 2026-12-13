@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import glob
 import json
+import lzma
 import os
 import shutil
 import sqlite3
 import subprocess
 import tarfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -113,8 +115,9 @@ def restore_tar(drill: Drill, target: Path) -> RestoreResult:
         with tarfile.open(archive) as tf:
             # The 'data' filter rejects absolute paths, '..' escapes and device files.
             tf.extractall(target, filter="data")
-    except (tarfile.TarError, OSError) as e:
-        raise RestoreError(f"could not extract {archive.name}: {e}") from None
+    except (tarfile.TarError, OSError, EOFError, zlib.error, lzma.LZMAError) as e:
+        # EOFError is what a truncated .tar.gz raises; zlib/lzma errors mean corrupted compression.
+        raise RestoreError(f"could not extract {archive.name}: {type(e).__name__}: {e}") from None
     return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
 
 
