@@ -1,0 +1,273 @@
+"""Restore backends. Each one finds the snapshot to test and restores it into a target directory.
+
+No backend writes to the backup source. Restic, Borg and Kopia are driven through their own
+CLIs, which must be on PATH (or named with the `binary` option).
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import tarfile
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .config import Drill
+
+
+class RestoreError(RuntimeError):
+    pass
+
+
+@dataclass
+class Snapshot:
+    id: str
+    time: datetime | None
+    description: str = ""
+
+
+@dataclass
+class RestoreResult:
+    snapshot: Snapshot
+    root: Path  # directory the checks run against
+
+
+def _mtime(p: Path) -> datetime:
+    return datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
+
+
+def parse_time(value: str) -> datetime:
+    """Parse the ISO-8601 variants restic, borg and kopia emit (nanoseconds, Z, offsets)."""
+    v = value.strip().replace("Z", "+00:00")
+    # Trim fractional seconds beyond microseconds: 2024-01-01T10:00:00.123456789+00:00
+    if "." in v:
+        head, rest = v.split(".", 1)
+        digits = ""
+        i = 0
+        while i < len(rest) and rest[i].isdigit():
+            digits += rest[i]
+            i += 1
+        v = f"{head}.{digits[:6].ljust(6, '0')}{rest[i:]}"
+    dt = datetime.fromisoformat(v)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: str | Path | None = None) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+            cwd=cwd,
+        )
+    except FileNotFoundError:
+        raise RestoreError(f"command not found: {cmd[0]} (install it or set the 'binary' option)") from None
+    except subprocess.TimeoutExpired:
+        raise RestoreError(f"timed out after {timeout}s: {' '.join(cmd[:3])} ...") from None
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
+        raise RestoreError(f"{cmd[0]} exited {proc.returncode}: " + " | ".join(tail))
+    return proc.stdout
+
+
+def _newest(paths: list[Path]) -> Path:
+    if not paths:
+        raise RestoreError("no backup found at the configured path")
+    return max(paths, key=lambda p: p.stat().st_mtime)
+
+
+# --- file-based sources -------------------------------------------------------------------
+
+
+def restore_dir(drill: Drill, target: Path) -> RestoreResult:
+    src = Path(drill.opt("path"))
+    if not src.is_dir():
+        raise RestoreError(f"directory not found: {src}")
+    if drill.opt("latest_child", False):
+        children = [c for c in src.iterdir() if c.is_dir() and not c.name.startswith(".")]
+        src = _newest(children)
+    shutil.copytree(src, target, dirs_exist_ok=True, symlinks=True)
+    return RestoreResult(Snapshot(id=src.name, time=_mtime(src), description=str(src)), target)
+
+
+def _pick_archive(drill: Drill) -> Path:
+    pattern = drill.opt("path")
+    matches = [Path(p) for p in glob.glob(pattern)] if any(ch in pattern for ch in "*?[") else [Path(pattern)]
+    matches = [m for m in matches if m.is_file()]
+    return _newest(matches)
+
+
+def restore_tar(drill: Drill, target: Path) -> RestoreResult:
+    archive = _pick_archive(drill)
+    try:
+        with tarfile.open(archive) as tf:
+            # The 'data' filter rejects absolute paths, '..' escapes and device files.
+            tf.extractall(target, filter="data")
+    except (tarfile.TarError, OSError) as e:
+        raise RestoreError(f"could not extract {archive.name}: {e}") from None
+    return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
+
+
+def restore_zip(drill: Drill, target: Path) -> RestoreResult:
+    archive = _pick_archive(drill)
+    try:
+        with zipfile.ZipFile(archive) as zf:
+            bad = zf.testzip()
+            if bad:
+                raise RestoreError(f"CRC error in {archive.name}: {bad}")
+            root = target.resolve()
+            for member in zf.namelist():
+                dest = (target / member).resolve()
+                if not dest.is_relative_to(root):
+                    raise RestoreError(f"unsafe path in {archive.name}: {member}")
+            zf.extractall(target)
+    except zipfile.BadZipFile as e:
+        raise RestoreError(f"could not open {archive.name}: {e}") from None
+    return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
+
+
+def restore_sqlite(drill: Drill, target: Path) -> RestoreResult:
+    db = _pick_archive(drill)
+    dest = target / db.name
+    target.mkdir(parents=True, exist_ok=True)
+    # Use SQLite's backup API so a database captured mid-write is copied consistently.
+    try:
+        src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        out = sqlite3.connect(dest)
+        with out:
+            src.backup(out)
+        src.close()
+        out.close()
+    except sqlite3.DatabaseError as e:
+        raise RestoreError(f"{db.name} is not a readable SQLite database: {e}") from None
+    return RestoreResult(Snapshot(id=db.name, time=_mtime(db), description=str(db)), target)
+
+
+# --- tool-based sources -------------------------------------------------------------------
+
+
+def _choose(snapshots: list[Snapshot], wanted: str) -> Snapshot:
+    if not snapshots:
+        raise RestoreError("the repository has no snapshots")
+    if wanted == "latest":
+        dated = [s for s in snapshots if s.time]
+        return max(dated, key=lambda s: s.time) if dated else snapshots[-1]
+    for s in snapshots:
+        if s.id == wanted or s.id.startswith(wanted):
+            return s
+    raise RestoreError(f"snapshot {wanted!r} not found")
+
+
+def restore_restic(drill: Drill, target: Path) -> RestoreResult:
+    binary = drill.opt("binary", "restic")
+    base = [binary, "-r", drill.opt("repo")]
+    if drill.opt("password_file"):
+        base += ["--password-file", drill.opt("password_file")]
+    listing = base + ["snapshots", "--json"]
+    for host in _as_list(drill.opt("host")):
+        listing += ["--host", host]
+    for tag in _as_list(drill.opt("tag")):
+        listing += ["--tag", tag]
+    raw = json.loads(run(listing, timeout=drill.timeout_seconds) or "[]")
+    snaps = [
+        Snapshot(id=s.get("id") or s.get("short_id"), time=parse_time(s["time"]), description=", ".join(s.get("paths", [])))
+        for s in raw
+    ]
+    snap = _choose(snaps, drill.opt("snapshot", "latest"))
+    cmd = base + ["restore", snap.id, "--target", str(target)]
+    for inc in _as_list(drill.opt("include")):
+        cmd += ["--include", inc]
+    run(cmd, timeout=drill.timeout_seconds)
+    return RestoreResult(snap, target)
+
+
+def restore_borg(drill: Drill, target: Path) -> RestoreResult:
+    binary = drill.opt("binary", "borg")
+    env = {}
+    if drill.opt("passphrase_file"):
+        env["BORG_PASSCOMMAND"] = f"cat {_shell_quote(drill.opt('passphrase_file'))}"
+    repo = drill.opt("repo")
+    raw = json.loads(run([binary, "list", "--json", repo], timeout=drill.timeout_seconds, env=env))
+    snaps = [
+        Snapshot(id=a["name"], time=parse_time(a.get("time") or a.get("start")), description=a.get("id", ""))
+        for a in raw.get("archives", [])
+    ]
+    snap = _choose(snaps, drill.opt("snapshot", "latest"))
+    target.mkdir(parents=True, exist_ok=True)
+    cmd = [binary, "extract", f"{repo}::{snap.id}"] + _as_list(drill.opt("include"))
+    run(cmd, timeout=drill.timeout_seconds, env=env, cwd=target)
+    return RestoreResult(snap, target)
+
+
+def restore_kopia(drill: Drill, target: Path) -> RestoreResult:
+    binary = drill.opt("binary", "kopia")
+    common = []
+    if drill.opt("config_file"):
+        common += ["--config-file", drill.opt("config_file")]
+    env = {}
+    if drill.opt("password_file"):
+        env["KOPIA_PASSWORD"] = Path(drill.opt("password_file")).read_text().strip()
+    listing = [binary, "snapshot", "list", "--json"] + common
+    if drill.opt("snapshot_source"):
+        listing.append(drill.opt("snapshot_source"))
+    raw = json.loads(run(listing, timeout=drill.timeout_seconds, env=env) or "[]")
+    snaps = [
+        Snapshot(id=s["id"], time=parse_time(s["startTime"]), description=s.get("source", {}).get("path", ""))
+        for s in raw
+    ]
+    snap = _choose(snaps, drill.opt("snapshot", "latest"))
+    run([binary, "snapshot", "restore", snap.id, str(target)] + common, timeout=drill.timeout_seconds, env=env)
+    return RestoreResult(snap, target)
+
+
+def restore_command(drill: Drill, target: Path) -> RestoreResult:
+    """Anything else: a shell command that restores into {target}.
+
+    Optional `snapshot_time_command` prints the snapshot's ISO-8601 time, which enables the
+    freshness check.
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    cmd = drill.opt("restore_command").replace("{target}", _shell_quote(str(target)))
+    run(["/bin/sh", "-c", cmd], timeout=drill.timeout_seconds)
+    when = None
+    if drill.opt("snapshot_time_command"):
+        out = run(["/bin/sh", "-c", drill.opt("snapshot_time_command")], timeout=120).strip()
+        if out:
+            when = parse_time(out.splitlines()[-1])
+    return RestoreResult(Snapshot(id="command", time=when, description=drill.opt("restore_command")), target)
+
+
+BACKENDS = {
+    "dir": restore_dir,
+    "tar": restore_tar,
+    "zip": restore_zip,
+    "sqlite": restore_sqlite,
+    "restic": restore_restic,
+    "borg": restore_borg,
+    "kopia": restore_kopia,
+    "command": restore_command,
+}
+
+
+def restore(drill: Drill, target: Path) -> RestoreResult:
+    return BACKENDS[drill.source](drill, target)
+
+
+def _as_list(v) -> list[str]:
+    if v is None:
+        return []
+    return [v] if isinstance(v, str) else list(v)
+
+
+def _shell_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\"'\"'") + "'"

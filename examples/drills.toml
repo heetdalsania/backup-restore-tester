@@ -1,0 +1,78 @@
+# restore-drill example. Copy to drills.toml, edit the paths, then:
+#   restore-drill validate
+#   restore-drill run
+# Schedule `restore-drill run` with cron, a systemd timer or launchd.
+
+[defaults]
+max_age_hours = 26          # fail if the newest snapshot is older than this
+timeout_seconds = 3600
+# on_failure gets the result as JSON on stdin and $DRILL_NAME / $DRILL_SUMMARY in its environment.
+# on_failure = "curl -s -d \"$DRILL_NAME: $DRILL_SUMMARY\" https://ntfy.sh/my-private-topic"
+
+# A restic repository: restore the latest snapshot tagged "nightly" and check the app's data.
+[drill.nextcloud]
+source = "restic"
+repo = "/mnt/backup/restic"
+password_file = "~/.config/restic/password"
+tag = "nightly"
+include = ["/srv/nextcloud"]
+
+[[drill.nextcloud.checks]]
+type = "min_files"
+path = "srv/nextcloud/data"
+count = 1000
+
+[[drill.nextcloud.checks]]
+type = "sqlite"
+path = "srv/nextcloud/data/owncloud.db"
+min_rows = { oc_filecache = 1000 }
+
+# Compare a sample of files to hashes taken from the live system
+# (`restore-drill manifest /srv/nextcloud/data -o nextcloud.manifest.json` after each backup).
+[[drill.nextcloud.checks]]
+type = "manifest"
+manifest = "nextcloud.manifest.json"
+path = "srv/nextcloud/data"
+sample = 500
+
+# A Postgres dump inside nightly tarballs: load it into a throwaway container, query it.
+[drill.postgres]
+source = "tar"
+path = "/mnt/backup/pg/*.tar.gz"
+sandbox = "docker"
+docker_image = "postgres:16"
+
+[[drill.postgres.checks]]
+type = "command"
+name = "dump loads and has orders"
+run = """
+export PGDATA=/tmp/pg && initdb -U postgres >/dev/null && pg_ctl -o '-c listen_addresses=' -w start >/dev/null &&
+pg_restore -U postgres -d postgres --no-owner app.dump &&
+psql -U postgres -tAc 'select count(*) > 100 from orders'
+"""
+expect_output = "t"
+timeout = 1200
+
+# A Borg repository with a passphrase file.
+[drill.home]
+source = "borg"
+repo = "ssh://backup@nas/./home"
+passphrase_file = "~/.config/borg/passphrase"
+include = ["home/me/Documents"]
+max_age_hours = 170
+
+[[drill.home.checks]]
+type = "file_exists"
+paths = ["home/me/Documents"]
+
+# Anything else: a command that restores into {target}.
+[drill.rclone-photos]
+source = "command"
+restore_command = "rclone copy remote:photos/2024 {target}/photos"
+snapshot_time_command = "rclone lsjson remote:photos/2024 --max-depth 1 | python3 -c 'import json,sys; print(max(i[\"ModTime\"] for i in json.load(sys.stdin)))'"
+max_age_hours = 200
+
+[[drill.rclone-photos.checks]]
+type = "min_bytes"
+path = "photos"
+bytes = 1_000_000_000

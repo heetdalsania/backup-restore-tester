@@ -1,0 +1,142 @@
+"""restore-drill command line.
+
+  restore-drill run [-c drills.toml] [DRILL ...]    restore and check; exit 1 if any drill fails
+  restore-drill status [-c drills.toml]            last run and last proven restore per drill
+  restore-drill history [-c drills.toml] [DRILL]   recent runs
+  restore-drill report [-c drills.toml] -o FILE    static HTML status page
+  restore-drill metrics [-c drills.toml] [-o FILE] Prometheus textfile metrics
+  restore-drill manifest DIR -o manifest.json      hash a source tree for later comparison
+  restore-drill validate [-c drills.toml]          parse the config and report problems
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import __version__
+from .checks import build_manifest
+from .config import ConfigError, load
+from .history import History, format_result, format_status, html_report, prometheus
+from .runner import run_drill
+
+DEFAULT_CONFIG = "drills.toml"
+
+
+def default_db() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return Path(base) / "restore-drill" / "history.db"
+
+
+def _write(path: str, text: str) -> None:
+    p = Path(path)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(p)  # atomic, so a scraper never reads a half-written file
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="restore-drill", description="Prove your backups restore.")
+    ap.add_argument("--version", action="version", version=f"restore-drill {__version__}")
+    ap.add_argument("-c", "--config", default=DEFAULT_CONFIG, help="drill file (default: drills.toml)")
+    ap.add_argument("--db", default=None, help="history database (default: ~/.local/state/restore-drill/history.db)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="run drills")
+    p_run.add_argument("drills", nargs="*")
+    p_run.add_argument("--json", action="store_true", help="print results as JSON")
+    p_run.add_argument("--no-record", action="store_true", help="do not write to the history database")
+
+    sub.add_parser("status", help="last run and last proven restore per drill")
+    p_hist = sub.add_parser("history", help="recent runs")
+    p_hist.add_argument("drill", nargs="?")
+    p_hist.add_argument("-n", type=int, default=20)
+
+    p_rep = sub.add_parser("report", help="write a static HTML status page")
+    p_rep.add_argument("-o", "--output", required=True)
+
+    p_met = sub.add_parser("metrics", help="Prometheus textfile metrics")
+    p_met.add_argument("-o", "--output")
+
+    p_man = sub.add_parser("manifest", help="hash a source tree")
+    p_man.add_argument("dir")
+    p_man.add_argument("-o", "--output", required=True)
+
+    sub.add_parser("validate", help="check the drill file")
+
+    args = ap.parse_args(argv)
+
+    if args.cmd == "manifest":
+        root = Path(args.dir)
+        if not root.is_dir():
+            print(f"not a directory: {root}", file=sys.stderr)
+            return 2
+        m = build_manifest(root)
+        _write(args.output, json.dumps(m, indent=1))
+        print(f"wrote {len(m['files'])} file hashes to {args.output}")
+        return 0
+
+    try:
+        drills = load(args.config)
+    except ConfigError as e:
+        print(f"config error: {e}", file=sys.stderr)
+        return 2
+
+    if args.cmd == "validate":
+        for d in drills:
+            print(f"ok  {d.name}: {d.source}, {len(d.checks)} check(s), sandbox={d.sandbox}"
+                  + (f", max_age={d.max_age_hours:g}h" if d.max_age_hours is not None else ""))
+            if not d.checks and d.max_age_hours is None:
+                print(f"    warning: {d.name} has no checks; it only proves the restore produced files")
+        return 0
+
+    db = History(args.db or default_db())
+    names = [d.name for d in drills]
+    try:
+        if args.cmd == "run":
+            unknown = set(args.drills) - set(names)
+            if unknown:
+                print(f"unknown drill(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+                return 2
+            selected = [d for d in drills if not args.drills or d.name in args.drills]
+            results = []
+            for d in selected:
+                r = run_drill(d)
+                if not args.no_record:
+                    db.record(r)
+                results.append(r)
+                if not args.json:
+                    print(format_result(r), flush=True)
+            if args.json:
+                print(json.dumps([r.to_dict() for r in results], indent=2))
+            return 0 if all(r.ok for r in results) else 1
+        if args.cmd == "status":
+            print(format_status(db.status(names)))
+            return 0
+        if args.cmd == "history":
+            for run in db.runs(args.drill, args.n):
+                bad = [c for c in run["checks"] if not c["ok"]]
+                why = run.get("error") or (f"{bad[0]['name']}: {bad[0]['detail']}" if bad else "")
+                print(f"{run['started']}  {run['drill']:<20} {'pass' if run['ok'] else 'FAIL'}  {why}")
+            return 0
+        if args.cmd == "report":
+            _write(args.output, html_report(db.status(names), db.runs(limit=50)))
+            print(f"wrote {args.output}")
+            return 0
+        if args.cmd == "metrics":
+            text = prometheus(db.status(names))
+            if args.output:
+                _write(args.output, text)
+            else:
+                sys.stdout.write(text)
+            return 0
+    finally:
+        db.close()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
