@@ -102,7 +102,7 @@ def check_sqlite(c: Check, root: Path) -> tuple[bool, str]:
     if not db.is_file():
         return False, f"{c.options['path']} not found"
     try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
         try:
             integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":

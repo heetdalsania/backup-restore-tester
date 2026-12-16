@@ -16,7 +16,9 @@ Example::
 
 from __future__ import annotations
 
+import difflib
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +47,35 @@ REQUIRED_SOURCE_KEYS = {
     "kopia": [],
     "command": ["restore_command"],
 }
+
+
+# Optional keys. An unknown key is an error: a misspelt "max_age_hours" must not quietly drop that check.
+OPTIONAL_SOURCE_KEYS = {
+    "dir": {"latest_child"},
+    "tar": set(),
+    "zip": set(),
+    "sqlite": set(),
+    "restic": {"binary", "password_file", "host", "tag", "include", "snapshot"},
+    "borg": {"binary", "passphrase_file", "include", "snapshot"},
+    "kopia": {"binary", "password_file", "config_file", "snapshot_source", "snapshot"},
+    "command": {"snapshot_time_command"},
+}
+DRILL_KEYS = {
+    "source", "checks", "sandbox", "sandbox_root", "keep_sandbox", "keep_on_failure", "allow_empty", "max_age_hours",
+    "timeout_seconds", "on_failure", "docker_image", "docker_user", "docker_binary", "docker_network",
+}
+BOOL_KEYS = {"keep_sandbox", "keep_on_failure", "allow_empty", "latest_child"}
+# type: (required, optional). Every check also takes "type" and "name".
+CHECK_KEYS = {
+    "file_exists": (set(), {"path", "paths"}),
+    "min_files": ({"count"}, {"path"}),
+    "min_bytes": ({"bytes"}, {"path"}),
+    "manifest": ({"manifest"}, {"path", "sample"}),
+    "sqlite": ({"path"}, {"min_rows", "query", "expect"}),
+    "command": ({"run"}, {"expect_output", "timeout"}),
+    "http": ({"url"}, {"status", "contains", "wait_seconds"}),
+}
+INT_CHECK_KEYS = {"count", "bytes", "sample", "timeout", "status"}
 
 
 class ConfigError(ValueError):
@@ -93,7 +124,26 @@ def expand(value: Any, base: Path) -> Any:
     return str(p)
 
 
-PATH_KEYS = {"path", "repo", "password_file", "passphrase_file", "config_file", "manifest"}
+# ssh://host/path, sftp:user@host:/path, s3:..., rest:https://..., user@host:/path
+REMOTE_REPO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*:|[^/\s]+@[^/\s:]+:)")
+
+
+def expand_repo(value: Any, base: Path) -> Any:
+    """Like expand, but a remote repository address is not a path and is passed on untouched."""
+    if isinstance(value, str) and REMOTE_REPO.match(value):
+        return os.path.expandvars(value)
+    return expand(value, base)
+
+
+def _reject_unknown(where: str, keys, known: set[str]) -> None:
+    unknown = sorted(set(keys) - known)
+    if unknown:
+        near = difflib.get_close_matches(unknown[0], sorted(known), n=1)
+        hint = f" (did you mean {near[0]!r}?)" if near else ""
+        raise ConfigError(f"{where}: unknown key {unknown[0]!r}{hint}")
+
+
+PATH_KEYS = {"path", "password_file", "passphrase_file", "config_file", "manifest"}
 
 
 def load(path: str | Path) -> list[Drill]:
@@ -102,6 +152,8 @@ def load(path: str | Path) -> list[Drill]:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ConfigError(f"config file not found: {path}") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read {path}: {e}") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: invalid TOML: {e}") from None
     return parse(data, base=path.parent.resolve())
@@ -111,11 +163,20 @@ def parse(data: dict[str, Any], base: Path) -> list[Drill]:
     drills_raw = data.get("drill")
     if not isinstance(drills_raw, dict) or not drills_raw:
         raise ConfigError("no drills defined: add at least one [drill.<name>] table")
+    _reject_unknown("drill file", data, {"drill", "defaults"})
     defaults = data.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise ConfigError("defaults must be a table")
+    any_source = DRILL_KEYS.union(*OPTIONAL_SOURCE_KEYS.values(), *map(set, REQUIRED_SOURCE_KEYS.values()))
+    _reject_unknown("defaults", defaults, any_source)
     drills = []
     for name, raw in drills_raw.items():
         if not isinstance(raw, dict):
             raise ConfigError(f"drill.{name} must be a table")
+        source = raw.get("source", defaults.get("source"))
+        if source in SOURCES:
+            known = DRILL_KEYS | OPTIONAL_SOURCE_KEYS[source] | set(REQUIRED_SOURCE_KEYS[source])
+            _reject_unknown(f"drill.{name}", raw, known)
         merged = {**defaults, **raw}
         drills.append(_parse_drill(name, merged, base))
     return drills
@@ -134,7 +195,13 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
     if sandbox not in SANDBOXES:
         raise ConfigError(f"drill.{name}: sandbox must be one of {sorted(SANDBOXES)}")
 
+    for key in BOOL_KEYS & raw.keys():
+        if not isinstance(raw[key], bool):
+            raise ConfigError(f"drill.{name}: {key} must be true or false")
+
     checks_raw = raw.pop("checks", [])
+    if not isinstance(checks_raw, list) or not all(isinstance(c, dict) for c in checks_raw):
+        raise ConfigError(f"drill.{name}: write each check as a [[drill.{name}.checks]] table")
     checks = []
     for i, c in enumerate(checks_raw):
         c = dict(c)
@@ -142,6 +209,16 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
         if ctype not in CHECK_TYPES:
             raise ConfigError(f"drill.{name}.checks[{i}]: type must be one of {sorted(CHECK_TYPES)}")
         cname = c.pop("name", "")
+        where = f"drill.{name}.checks[{i}] ({ctype})"
+        required, optional = CHECK_KEYS[ctype]
+        _reject_unknown(where, c, required | optional)
+        for key in sorted(required - c.keys()):
+            raise ConfigError(f"{where}: needs {key!r}")
+        if ctype == "file_exists" and not (c.get("path") or c.get("paths")):
+            raise ConfigError(f"{where}: needs 'path' or 'paths'")
+        for key in INT_CHECK_KEYS & c.keys():
+            if not isinstance(c[key], int) or isinstance(c[key], bool) or c[key] < 0:
+                raise ConfigError(f"{where}: {key} must be a whole number")
         if "manifest" in c:
             c["manifest"] = expand(c["manifest"], base)
         checks.append(Check(type=ctype, options=c, name=cname))
@@ -170,5 +247,5 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
     )
     if sandbox == "docker" and not drill.docker_image:
         raise ConfigError(f"drill.{name}: sandbox 'docker' needs docker_image")
-    drill.options = {k: (expand(v, base) if k in PATH_KEYS else v) for k, v in raw.items()}
+    drill.options = {k: (expand_repo(v, base) if k == "repo" else expand(v, base) if k in PATH_KEYS else v) for k, v in raw.items()}
     return drill

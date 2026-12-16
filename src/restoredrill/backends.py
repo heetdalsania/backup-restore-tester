@@ -100,17 +100,34 @@ def restore_dir(drill: Drill, target: Path) -> RestoreResult:
 
 def _pick_archive(drill: Drill) -> Path:
     pattern = drill.opt("path")
-    matches = [Path(p) for p in glob.glob(pattern)] if any(ch in pattern for ch in "*?[") else [Path(pattern)]
+    if Path(pattern).is_file():  # an exact name wins, even one containing [ or ?
+        return Path(pattern)
+    matches = [Path(p) for p in glob.glob(pattern)]
     matches = [m for m in matches if m.is_file()]
     return _newest(matches)
+
+
+def _tar_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """Python's 'data' filter (no absolute paths, no '..' escapes), relaxed for what real backups contain.
+
+    Sockets, pipes and devices hold no data, so they are skipped. A symlink to somewhere outside the sandbox,
+    such as /etc/localtime, is recreated but never followed: 'tar_filter' still refuses any member whose
+    real destination is outside, including one reached through such a link."""
+    if not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
+        return None
+    try:
+        return tarfile.data_filter(member, dest)
+    except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError):
+        if not member.issym():
+            raise
+        return tarfile.tar_filter(member, dest)
 
 
 def restore_tar(drill: Drill, target: Path) -> RestoreResult:
     archive = _pick_archive(drill)
     try:
         with tarfile.open(archive) as tf:
-            # The 'data' filter rejects absolute paths, '..' escapes and device files.
-            tf.extractall(target, filter="data")
+            tf.extractall(target, filter=_tar_filter)
     except (tarfile.TarError, OSError, EOFError, zlib.error, lzma.LZMAError) as e:
         # EOFError is what a truncated .tar.gz raises; zlib/lzma errors mean corrupted compression.
         raise RestoreError(f"could not extract {archive.name}: {type(e).__name__}: {e}") from None
@@ -141,7 +158,7 @@ def restore_sqlite(drill: Drill, target: Path) -> RestoreResult:
     target.mkdir(parents=True, exist_ok=True)
     # Use SQLite's backup API so a database captured mid-write is copied consistently.
     try:
-        src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        src = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
         out = sqlite3.connect(dest)
         with out:
             src.backup(out)

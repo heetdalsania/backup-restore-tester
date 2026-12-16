@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -131,11 +132,18 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
     t0 = time.monotonic()
     result = DrillResult(drill=drill.name, ok=False, started=now.isoformat(timespec="seconds"), seconds=0.0)
 
-    if drill.sandbox_root:
-        Path(drill.sandbox_root).mkdir(parents=True, exist_ok=True)
-    sandbox = Path(tempfile.mkdtemp(prefix=f"restore-drill-{drill.name}-", dir=drill.sandbox_root))
-    target = sandbox / "restore"
-    target.mkdir()
+    try:
+        if drill.sandbox_root:
+            Path(drill.sandbox_root).mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", drill.name)
+        sandbox = Path(tempfile.mkdtemp(prefix=f"restore-drill-{safe_name}-", dir=drill.sandbox_root))
+        target = sandbox / "restore"
+        target.mkdir()
+    except OSError as e:
+        result.error = f"could not create the sandbox: {e}"
+        if drill.on_failure:
+            _notify(drill.on_failure, result)
+        return result
     result.sandbox = str(sandbox)
     try:
         try:
@@ -161,14 +169,13 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
             if result.snapshot_age_hours is None:
                 result.checks.append(CheckResult("freshness", False, "snapshot time unknown, cannot check max_age_hours"))
             else:
-                fresh = result.snapshot_age_hours <= drill.max_age_hours
-                result.checks.append(
-                    CheckResult(
-                        "freshness",
-                        fresh,
-                        f"newest snapshot is {result.snapshot_age_hours:.1f} h old (limit {drill.max_age_hours:g} h)",
-                    )
-                )
+                age = result.snapshot_age_hours
+                if age < -1:  # a clock or time-zone fault would otherwise hide a stale backup
+                    fresh, detail = False, f"snapshot time is {-age:.1f} h in the future"
+                else:
+                    fresh = age <= drill.max_age_hours
+                    detail = f"newest snapshot is {age:.1f} h old (limit {drill.max_age_hours:g} h)"
+                result.checks.append(CheckResult("freshness", fresh, detail))
 
         for c in drill.checks:
             if drill.sandbox == "docker" and c.type == "command":

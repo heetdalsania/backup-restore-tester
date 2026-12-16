@@ -67,6 +67,10 @@ restore-drill validate && restore-drill run && restore-drill status
 35 4 * * *  cd /etc/restore-drill && restore-drill metrics -o /var/lib/node_exporter/restore_drill.prom
 ```
 
+A misspelt or misplaced key in the drill file is an error, so a typo can't quietly switch a check off. Repositories can be
+remote (`ssh://`, `user@host:path`, `sftp:`, `s3:`, `rest:` and so on); your SSH keys and cloud credentials must already work
+without a prompt. For `tar`, `zip`, `sqlite` and `dir`, the backup's age is the file's modification time.
+
 ## Reporting
 
 - `restore-drill status` shows each drill's last run, result, failing streak and last proven restore.

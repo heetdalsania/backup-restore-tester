@@ -114,6 +114,10 @@ def format_status(rows: list[dict]) -> str:
     return "\n".join(out)
 
 
+def _label(v: str) -> str:
+    return v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 def prometheus(rows: list[dict]) -> str:
     """Metrics in node_exporter textfile-collector format."""
     out = [
@@ -123,20 +127,20 @@ def prometheus(rows: list[dict]) -> str:
     for r in rows:
         if r["last_proven"]:
             ts = datetime.fromisoformat(r["last_proven"]).timestamp()
-            out.append(f'restore_drill_last_success_timestamp_seconds{{drill="{r["drill"]}"}} {ts:.0f}')
+            out.append(f'restore_drill_last_success_timestamp_seconds{{drill="{_label(r["drill"])}"}} {ts:.0f}')
     out += [
         "# HELP restore_drill_last_run_ok 1 if the most recent drill passed, 0 if it failed.",
         "# TYPE restore_drill_last_run_ok gauge",
     ]
     for r in rows:
         if r["last_ok"] is not None:
-            out.append(f'restore_drill_last_run_ok{{drill="{r["drill"]}"}} {int(r["last_ok"])}')
+            out.append(f'restore_drill_last_run_ok{{drill="{_label(r["drill"])}"}} {int(r["last_ok"])}')
     out += [
         "# HELP restore_drill_failing_streak Consecutive failed drills.",
         "# TYPE restore_drill_failing_streak gauge",
     ]
     for r in rows:
-        out.append(f'restore_drill_failing_streak{{drill="{r["drill"]}"}} {r["failing_streak"]}')
+        out.append(f'restore_drill_failing_streak{{drill="{_label(r["drill"])}"}} {r["failing_streak"]}')
     return "\n".join(out) + "\n"
 
 

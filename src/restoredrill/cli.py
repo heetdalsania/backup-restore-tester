@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -69,6 +70,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("validate", help="check the drill file")
 
+    for p in sub.choices.values():  # accept -c and --db on either side of the command
+        p.add_argument("-c", "--config", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        p.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
     args = ap.parse_args(argv)
     # Turn SIGTERM (systemd stop, kill) into a normal exit so the sandbox is still deleted.
     if threading.current_thread() is threading.main_thread():
@@ -98,7 +103,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    warning: {d.name} has no checks; it only proves the restore produced files")
         return 0
 
-    db = History(args.db or default_db())
+    try:
+        db = History(args.db or default_db())
+    except (sqlite3.Error, OSError) as e:
+        print(f"cannot open the history database {args.db or default_db()}: {e}", file=sys.stderr)
+        return 2
     names = [d.name for d in drills]
     try:
         if args.cmd == "run":
