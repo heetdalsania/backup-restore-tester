@@ -44,8 +44,10 @@ def _mtime(p: Path) -> datetime:
     return datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
 
 
-def parse_time(value: str) -> datetime:
-    """Parse the ISO-8601 variants restic, borg and kopia emit (nanoseconds, Z, offsets)."""
+def parse_time(value: str, *, naive_is_local: bool = False) -> datetime:
+    """Parse the ISO-8601 variants restic, borg and kopia emit (nanoseconds, Z, offsets).
+
+    A time without an offset is read as UTC, or as this machine's local time when naive_is_local."""
     v = value.strip().replace("Z", "+00:00")
     # Trim fractional seconds beyond microseconds: 2024-01-01T10:00:00.123456789+00:00
     if "." in v:
@@ -58,7 +60,7 @@ def parse_time(value: str) -> datetime:
         v = f"{head}.{digits[:6].ljust(6, '0')}{rest[i:]}"
     dt = datetime.fromisoformat(v)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone() if naive_is_local else dt.replace(tzinfo=timezone.utc)
     return dt
 
 
@@ -202,7 +204,9 @@ def restore_borg(drill: Drill, target: Path) -> RestoreResult:
     repo = drill.opt("repo")
     raw = json.loads(run([binary, "list", "--json", repo], timeout=drill.timeout_seconds, env=env))
     snaps = [
-        Snapshot(id=a["name"], time=parse_time(a.get("time") or a.get("start")), description=a.get("id", ""))
+        Snapshot(id=a["name"], description=a.get("id", ""),
+                 # borg 1.x prints local time without an offset
+                 time=parse_time(a.get("time") or a.get("start"), naive_is_local=True))
         for a in raw.get("archives", [])
     ]
     snap = _choose(snaps, drill.opt("snapshot", "latest"))
