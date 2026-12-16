@@ -1,14 +1,14 @@
-"""Drill history in a local SQLite file, plus the reports built from it."""
+"""Drill history in a local SQLite file, plus the text and metrics built from it."""
 
 from __future__ import annotations
 
-import html
 import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .runner import DrillResult
+from .term import paint
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -86,16 +86,17 @@ class History:
         return out
 
 
-def format_result(r: DrillResult) -> str:
-    mark = "PASS" if r.ok else "FAIL"
-    lines = [f"[{mark}] {r.drill}  ({r.seconds:.1f}s)"]
+def format_result(r: DrillResult, colour: bool = False) -> str:
+    mark = paint("[PASS]", "green", colour) if r.ok else paint("[FAIL]", "red", colour)
+    lines = [f"{mark} {r.drill}  ({r.seconds:.1f}s)"]
     if r.snapshot_id:
         age = f", {r.snapshot_age_hours:.1f} h old" if r.snapshot_age_hours is not None else ""
         lines.append(f"  snapshot {r.snapshot_id}{age}: restored {r.restored_files} files, {_human(r.restored_bytes)}")
     if r.error:
         lines.append(f"  error: {r.error}")
     for c in r.checks:
-        lines.append(f"  {'✓' if c.ok else '✗'} {c.name}: {c.detail}")
+        tick = paint("✓", "green", colour) if c.ok else paint("✗", "red", colour)
+        lines.append(f"  {tick} {c.name}: {c.detail}")
     if r.sandbox:
         lines.append(f"  sandbox kept at {r.sandbox}")
     if r.cleanup_error:
@@ -142,46 +143,6 @@ def prometheus(rows: list[dict]) -> str:
     for r in rows:
         out.append(f'restore_drill_failing_streak{{drill="{_label(r["drill"])}"}} {r["failing_streak"]}')
     return "\n".join(out) + "\n"
-
-
-def html_report(rows: list[dict], recent: list[dict]) -> str:
-    def cell(v):
-        return html.escape("" if v is None else str(v))
-
-    body = []
-    for r in rows:
-        cls = "none" if r["last_ok"] is None else ("ok" if r["last_ok"] else "bad")
-        age = "never" if r["proven_age_hours"] is None else f"{r['proven_age_hours']:.0f} h ago"
-        body.append(
-            f"<tr class={cls}><td>{cell(r['drill'])}</td><td>{cell(r['last_run'])}</td>"
-            f"<td>{'—' if r['last_ok'] is None else ('pass' if r['last_ok'] else 'FAIL')}</td>"
-            f"<td>{cell(r['last_proven'])}</td><td>{age}</td><td>{cell(r['last_error'])}</td></tr>"
-        )
-    runs = []
-    for run in recent:
-        failed = "; ".join(f"{c['name']}: {c['detail']}" for c in run["checks"] if not c["ok"]) or run.get("error") or ""
-        runs.append(
-            f"<tr class={'ok' if run['ok'] else 'bad'}><td>{cell(run['started'])}</td><td>{cell(run['drill'])}</td>"
-            f"<td>{'pass' if run['ok'] else 'FAIL'}</td><td>{cell(run['snapshot_id'])}</td><td>{cell(failed)}</td></tr>"
-        )
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Restore drills</title>
-<style>
-body{{font:14px/1.45 system-ui,sans-serif;margin:2rem;color:#1d1d1f}}
-table{{border-collapse:collapse;width:100%;margin-bottom:2rem}}
-th,td{{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #ddd;vertical-align:top}}
-tr.ok td:nth-child(3){{color:#16794c}} tr.bad td:nth-child(3){{color:#b42318;font-weight:600}}
-h1{{font-size:1.3rem}} h2{{font-size:1.05rem;margin-top:2rem}}
-</style></head><body>
-<h1>Restore drills</h1>
-<p>Generated {datetime.now(timezone.utc).isoformat(timespec="seconds")}. A backup counts as proven only when a drill restored it and every check passed.</p>
-<table><tr><th>Drill</th><th>Last run</th><th>Result</th><th>Last proven restore</th><th>Age</th><th>Last error</th></tr>
-{''.join(body)}</table>
-<h2>Recent runs</h2>
-<table><tr><th>Started</th><th>Drill</th><th>Result</th><th>Snapshot</th><th>What failed</th></tr>
-{''.join(runs)}</table>
-</body></html>
-"""
 
 
 def _human(n: float) -> str:

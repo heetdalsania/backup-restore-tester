@@ -1,5 +1,7 @@
 """restore-drill command line.
 
+  restore-drill demo [-o report.html]              try it on three made-up backups, two of them broken
+  restore-drill init [FILE]                        write a commented drill file to edit
   restore-drill run [-c drills.toml] [DRILL ...]    restore and check; exit 1 if any drill fails
   restore-drill status [-c drills.toml]            last run and last proven restore per drill
   restore-drill history [-c drills.toml] [DRILL]   recent runs
@@ -18,12 +20,14 @@ import signal
 import sqlite3
 import sys
 import threading
+from importlib.resources import files
 from pathlib import Path
 
-from . import __version__
+from . import __version__, demo
 from .checks import build_manifest
 from .config import ConfigError, load
-from .history import History, format_result, format_status, html_report, prometheus
+from .history import History, format_result, format_status, prometheus
+from .report import STRIP, html_report
 from .runner import run_drill
 
 DEFAULT_CONFIG = "drills.toml"
@@ -47,6 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-c", "--config", default=DEFAULT_CONFIG, help="drill file (default: drills.toml)")
     ap.add_argument("--db", default=None, help="history database (default: ~/.local/state/restore-drill/history.db)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_demo = sub.add_parser("demo", help="try it on three made-up backups, two of them broken")
+    p_demo.add_argument("-o", "--output", help="also write the HTML status page here")
+
+    p_init = sub.add_parser("init", help="write a commented drill file to edit")
+    p_init.add_argument("path", nargs="?", default=DEFAULT_CONFIG)
 
     p_run = sub.add_parser("run", help="run drills")
     p_run.add_argument("drills", nargs="*")
@@ -78,6 +88,22 @@ def main(argv: list[str] | None = None) -> int:
     # Turn SIGTERM (systemd stop, kill) into a normal exit so the sandbox is still deleted.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    if args.cmd == "demo":
+        return demo.run(args.output)
+
+    if args.cmd == "init":
+        try:
+            with open(args.path, "x", encoding="utf-8") as f:
+                f.write(files(__package__).joinpath("example.toml").read_text(encoding="utf-8"))
+        except FileExistsError:
+            print(f"{args.path} already exists; not overwritten", file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(f"cannot write {args.path}: {e}", file=sys.stderr)
+            return 2
+        print(f"wrote {args.path}. Edit the paths, delete the drills you don't need, then run `restore-drill validate`.")
+        return 0
 
     if args.cmd == "manifest":
         root = Path(args.dir)
@@ -123,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
                     db.record(r)
                 results.append(r)
                 if not args.json:
-                    print(format_result(r), flush=True)
+                    print(format_result(r, colour=True), flush=True)
             if args.json:
                 print(json.dumps([r.to_dict() for r in results], indent=2))
             return 0 if all(r.ok for r in results) else 1
@@ -137,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{run['started']}  {run['drill']:<20} {'pass' if run['ok'] else 'FAIL'}  {why}")
             return 0
         if args.cmd == "report":
-            _write(args.output, html_report(db.status(names), db.runs(limit=50)))
+            recent = sorted((r for n in names for r in db.runs(n, STRIP)), key=lambda r: r["started"], reverse=True)
+            _write(args.output, html_report(db.status(names), recent))
             print(f"wrote {args.output}")
             return 0
         if args.cmd == "metrics":

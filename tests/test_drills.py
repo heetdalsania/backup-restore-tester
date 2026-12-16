@@ -13,7 +13,8 @@ from restoredrill import backends
 from restoredrill.checks import build_manifest
 from restoredrill.cli import main
 from restoredrill.config import ConfigError, load, parse
-from restoredrill.history import History, format_status, html_report, prometheus
+from restoredrill.history import History, format_status, prometheus
+from restoredrill.report import html_report
 from restoredrill.runner import run_drill
 
 

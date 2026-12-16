@@ -1,4 +1,4 @@
-# restore-drill example. Copy to drills.toml, edit the paths, then:
+# restore-drill drill file. Edit the paths, delete the drills you do not need, then:
 #   restore-drill validate
 #   restore-drill run
 # Schedule `restore-drill run` with cron, a systemd timer or launchd.

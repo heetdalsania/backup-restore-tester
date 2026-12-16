@@ -28,10 +28,11 @@ restore-drill = "restoredrill.cli:main"
 [project.urls]
 Homepage = "https://github.com/heetdalsania/restore-drill"
 Issues = "https://github.com/heetdalsania/restore-drill/issues"
+Documentation = "https://github.com/heetdalsania/restore-drill/tree/main/docs"
 Changelog = "https://github.com/heetdalsania/restore-drill/blob/main/CHANGELOG.md"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.14"]
 
 [build-system]
 requires = ["hatchling"]
@@ -45,3 +46,13 @@ packages = ["src/restoredrill"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = [
+    "E501",   # long lines here are prose, CSS and test data
+    "UP017",  # timezone.utc reads better than datetime.UTC
+]
