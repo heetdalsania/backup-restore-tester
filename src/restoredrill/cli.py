@@ -63,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--json", action="store_true", help="print results as JSON")
     p_run.add_argument("--no-record", action="store_true", help="do not write to the history database")
 
-    sub.add_parser("status", help="last run and last proven restore per drill")
+    p_stat = sub.add_parser("status", help="last run and last proven restore per drill")
+    p_stat.add_argument("--json", action="store_true", help="print as JSON")
     p_hist = sub.add_parser("history", help="recent runs")
     p_hist.add_argument("drill", nargs="?")
     p_hist.add_argument("-n", type=int, default=20)
@@ -154,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps([r.to_dict() for r in results], indent=2))
             return 0 if all(r.ok for r in results) else 1
         if args.cmd == "status":
-            print(format_status(db.status(names)))
+            rows = db.status(names)
+            print(json.dumps(rows, indent=2) if args.json else format_status(rows))
             return 0
         if args.cmd == "history":
             for run in db.runs(args.drill, args.n):

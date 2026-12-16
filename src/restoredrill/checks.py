@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Check
+from .databases import check_database
 from .proc import run_group
 
 
@@ -178,6 +179,21 @@ def check_http(c: Check, root: Path) -> tuple[bool, str]:
         time.sleep(1)
 
 
+def check_newest_file(c: Check, root: Path) -> tuple[bool, str]:
+    """Catches a backup job that runs every night but keeps saving the same old files."""
+    p = _within(root, c.options.get("path", "."))
+    if not p.exists():
+        return False, f"{c.options.get('path', '.')} not found"
+    newest = max((f for f in _iter_files(p) if not f.is_symlink()), key=lambda f: f.stat().st_mtime, default=None)
+    if newest is None:
+        return False, "no files"
+    age = (time.time() - newest.stat().st_mtime) / 3600
+    limit = float(c.options["max_age_hours"])
+    if age < -1:
+        return False, f"{newest.name} is dated {-age:.1f} h in the future"
+    return age <= limit, f"{newest.name} was last changed {age:.1f} h ago (limit {limit:g} h)"
+
+
 CHECKS = {
     "file_exists": check_file_exists,
     "min_files": check_min_files,
@@ -186,13 +202,17 @@ CHECKS = {
     "sqlite": check_sqlite,
     "command": check_command,
     "http": check_http,
+    "newest_file": check_newest_file,
+    "postgres": check_database,
+    "mysql": check_database,
 }
 
 
-def run_check(c: Check, root: Path) -> CheckResult:
+def run_check(c: Check, root: Path, docker_binary: str = "docker") -> CheckResult:
     start = time.monotonic()
     try:
-        ok, detail = CHECKS[c.type](c, root)
+        extra = {"binary": docker_binary} if c.type in ("postgres", "mysql") else {}
+        ok, detail = CHECKS[c.type](c, root, **extra)
     except Exception as e:  # a broken check is a failed check, never a crash
         ok, detail = False, f"{type(e).__name__}: {e}"
     return CheckResult(c.label(), ok, detail, round(time.monotonic() - start, 3))

@@ -10,8 +10,8 @@
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="docs/configuration.md">Configuration</a> · <a href="docs/scheduling.md">Scheduling and alerts</a> · <a href="docs/safety.md">Safety</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
 restore-drill restores a real backup into a throwaway folder on a schedule, checks that the data is usable,
-and keeps a record of when each backup was last *proven* to restore. It works with restic, Borg, Kopia, plain
-archives, SQLite files or any command you already use.
+loads your database dumps, and keeps a record of when each backup was last *proven* to restore. It works with restic, Borg,
+Kopia, plain archives or any command you already use.
 
 ![Status page showing four backups with 30 days of drill history; one Borg backup has failed three runs in a row](docs/assets/report.png)
 
@@ -29,7 +29,7 @@ It builds three small backups, two of them broken in ways that are easy to miss,
 
 ```text
 [PASS] good-backup  (0.0s)
-  snapshot good.tar.gz, 0.0 h old: restored 25 files, 104.0 KB
+  snapshot good.tar.gz, 0.0 h old: restored 25 files, 104.0 KB in 0.0 s
   ✓ freshness: newest snapshot is 0.0 h old (limit 26 h)
   ✓ min_files app/photos: 24 files (need ≥ 20)
   ✓ sqlite app/app.db: integrity ok, users=12
@@ -38,7 +38,7 @@ It builds three small backups, two of them broken in ways that are easy to miss,
   error: restore failed: could not extract cut-off.tar.gz: EOFError: Compressed file ended before the end-of-stream marker was reached
 
 [FAIL] empty-database  (0.0s)
-  snapshot empty-db.tar.gz, 0.0 h old: restored 25 files, 104.0 KB
+  snapshot empty-db.tar.gz, 0.0 h old: restored 25 files, 104.0 KB in 0.0 s
   ✗ sqlite app/app.db: users: 0 rows (need ≥ 10)
 ```
 
@@ -52,7 +52,8 @@ that last night's dump was empty, that a folder was left out, or that the newest
 | Is the repository undamaged? | ✓ | only the parts it restores |
 | Does a restore finish with the password and tools you have? | | ✓ |
 | Is the newest snapshot recent enough? | | ✓ |
-| Does the database open, with the rows you expect? | | ✓ |
+| Does the database load, with the rows you expect? | | ✓ |
+| How long does a restore take? | | ✓ |
 | Do the files match the live system? | | ✓ |
 | When did it last work? | | ✓ |
 
@@ -71,16 +72,16 @@ restore-drill init
 That writes a commented `drills.toml`. A drill can be this short:
 
 ```toml
-[drill.nextcloud]
+[drill.shop]
 source = "restic"
 repo = "/mnt/backup/restic"
 password_file = "~/.config/restic/password"
 max_age_hours = 26
 
-[[drill.nextcloud.checks]]
-type = "sqlite"
-path = "srv/nextcloud/data/owncloud.db"
-min_rows = { oc_filecache = 1000 }
+[[drill.shop.checks]]
+type = "postgres"
+path = "srv/shop/dumps/*.dump"
+min_rows = { orders = 1000 }
 ```
 
 ```bash
@@ -93,10 +94,12 @@ restore-drill validate && restore-drill run && restore-drill status
 
 | | |
 |---|---|
-| **Sources** | restic, Borg, Kopia, tar, zip, SQLite, plain folders, any shell command |
-| **Checks** | files exist, file count, size, SHA-256 manifest, SQLite integrity and row counts, shell command, HTTP |
+| **Sources** | restic, Borg 1.x, Kopia, tar, zip, SQLite, plain folders, any shell command |
+| **Databases** | Postgres, MySQL and MariaDB dumps loaded into a throwaway container; SQLite checked directly |
+| **Other checks** | files exist, file count, size, newest file, SHA-256 comparison with the live system, shell command, HTTP |
+| **Safeguards** | never writes to a restic repository, stops before the disk fills, always deletes what it restored |
 | **Isolation** | a temporary folder, or a Docker container with networking off |
-| **Reporting** | terminal, HTML page, JSON, Prometheus metrics, and a hook for ntfy, email or chat |
+| **Reporting** | terminal, HTML page, JSON, Prometheus metrics, and hooks for ntfy, Healthchecks.io, email or chat |
 
 There are no Python dependencies, no account and no telemetry. The network is used only to reach your repository or when a check asks for it.
 
@@ -108,7 +111,13 @@ There are no Python dependencies, no account and no telemetry. The network is us
 
 ## Project status
 
-Beta, version 0.1. Tests run on macOS and Linux with Python 3.11 to 3.14, against real restic, Borg, Kopia and Docker
-as well as simulated ones. Windows is not supported. [Bug reports and pull requests](CONTRIBUTING.md) are welcome.
+Beta, version 0.1. Tests run on macOS and Linux with Python 3.11 to 3.14, against real restic, Borg and Kopia repositories
+and real Postgres, MySQL and MariaDB dumps. Windows is not supported. [Bug reports and pull requests](CONTRIBUTING.md) are welcome.
+
+## Similar tools
+
+[Restorable](https://github.com/restorable-dev/restorable) also drills restic backups. It is a single Go program, writes its own
+configuration from what it finds in the backup, and can start your real app against the restored data. Choose restore-drill for Borg, Kopia,
+archives or custom restore commands, or for a history of proven restores with a status page and metrics.
 
 Licensed under [Apache-2.0](LICENSE). Not affiliated with the restic, Borg or Kopia projects.

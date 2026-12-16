@@ -53,7 +53,17 @@ Stopping the service mid-drill still deletes the restored files.
 on_failure = "curl -s -d \"$DRILL_NAME: $DRILL_SUMMARY\" https://ntfy.sh/my-private-topic"
 ```
 
-A hook can't report a drill that never ran. For that, alert on the age of the last success.
+## When drills stop running
+
+A failure hook can't report a drill that never ran. Use `on_success` to ping a monitor that expects to hear from you, such as
+[Healthchecks.io](https://healthchecks.io) or Uptime Kuma, or alert on the age of the last success with Prometheus.
+
+```toml
+[defaults]
+on_success = "curl -fsS https://hc-ping.com/YOUR-ID"
+```
+
+With several drills, give each its own address. Otherwise one that passes hides one that stopped.
 
 ## Prometheus
 
@@ -64,6 +74,7 @@ A hook can't report a drill that never ran. For that, alert on the age of the la
 | `restore_drill_last_success_timestamp_seconds` | Unix time of the last drill that passed |
 | `restore_drill_last_run_ok` | 1 if the latest drill passed |
 | `restore_drill_failing_streak` | failed drills in a row |
+| `restore_drill_restore_seconds` | how long the last proven restore took |
 
 ```yaml
 - alert: BackupNotProven
@@ -75,6 +86,6 @@ A hook can't report a drill that never ran. For that, alert on the age of the la
 - `restore-drill status`: last run, result, failing streak and last proven restore for each drill.
 - `restore-drill history [DRILL]`: recent runs with the first failure reason.
 - `restore-drill report -o status.html`: the HTML page.
-- `restore-drill run --json`: machine-readable results.
+- `restore-drill run --json` and `status --json`: machine-readable results.
 
 History is kept in `~/.local/state/restore-drill/history.db`. Use `--db` to put it elsewhere.

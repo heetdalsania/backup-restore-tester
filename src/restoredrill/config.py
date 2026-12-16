@@ -34,6 +34,9 @@ CHECK_TYPES = {
     "sqlite",
     "command",
     "http",
+    "newest_file",
+    "postgres",
+    "mysql",
 }
 
 # Keys each source needs. Everything else in the table is passed through to the backend.
@@ -62,7 +65,7 @@ OPTIONAL_SOURCE_KEYS = {
 }
 DRILL_KEYS = {
     "source", "checks", "sandbox", "sandbox_root", "keep_sandbox", "keep_on_failure", "allow_empty", "max_age_hours",
-    "timeout_seconds", "on_failure", "docker_image", "docker_user", "docker_binary", "docker_network",
+    "timeout_seconds", "on_failure", "on_success", "min_free_gb", "docker_image", "docker_user", "docker_binary", "docker_network",
 }
 BOOL_KEYS = {"keep_sandbox", "keep_on_failure", "allow_empty", "latest_child"}
 # type: (required, optional). Every check also takes "type" and "name".
@@ -74,7 +77,12 @@ CHECK_KEYS = {
     "sqlite": ({"path"}, {"min_rows", "query", "expect"}),
     "command": ({"run"}, {"expect_output", "timeout"}),
     "http": ({"url"}, {"status", "contains", "wait_seconds"}),
+    "newest_file": ({"max_age_hours"}, {"path"}),
+    "postgres": ({"path"}, {"image", "database", "min_rows", "query", "expect", "timeout"}),
+    "mysql": ({"path"}, {"image", "database", "min_rows", "query", "expect", "timeout"}),
 }
+# table or schema.table
+TABLE = re.compile(r"^[^\W\d][\w$-]*(\.[^\W\d][\w$-]*)?$")
 INT_CHECK_KEYS = {"count", "bytes", "sample", "timeout", "status"}
 
 
@@ -108,6 +116,8 @@ class Drill:
     timeout_seconds: int = 3600
     docker_image: str | None = None
     on_failure: str | None = None
+    on_success: str | None = None
+    min_free_gb: float = 1.0
 
     def opt(self, key: str, default: Any = None) -> Any:
         return self.options.get(key, default)
@@ -219,6 +229,18 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
         for key in INT_CHECK_KEYS & c.keys():
             if not isinstance(c[key], int) or isinstance(c[key], bool) or c[key] < 0:
                 raise ConfigError(f"{where}: {key} must be a whole number")
+        rows = c.get("min_rows", {})
+        if not isinstance(rows, dict) or not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in rows.values()):
+            raise ConfigError(f"{where}: min_rows must look like {{ table = 100 }}")
+        if ctype in ("postgres", "mysql"):
+            for table in rows:
+                if not TABLE.match(table):
+                    raise ConfigError(f"{where}: {table!r} is not a table name (use table or schema.table)")
+        if ctype == "newest_file":
+            if isinstance(c["max_age_hours"], bool) or not isinstance(c["max_age_hours"], int | float) or c["max_age_hours"] <= 0:
+                raise ConfigError(f"{where}: max_age_hours must be a number above 0")
+            if source == "sqlite":
+                raise ConfigError(f"{where}: a sqlite source is copied as a new file; use max_age_hours on the drill instead")
         if "manifest" in c:
             c["manifest"] = expand(c["manifest"], base)
         checks.append(Check(type=ctype, options=c, name=cname))
@@ -244,6 +266,8 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
         timeout_seconds=pop_num("timeout_seconds", int, 3600),
         docker_image=raw.pop("docker_image", None),
         on_failure=raw.pop("on_failure", None),
+        on_success=raw.pop("on_success", None),
+        min_free_gb=pop_num("min_free_gb", float, 1.0),
     )
     if sandbox == "docker" and not drill.docker_image:
         raise ConfigError(f"drill.{name}: sandbox 'docker' needs docker_image")

@@ -5,13 +5,19 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]
+        include:  # Mac runners are scarce, so the oldest and newest versions stand for the rest
+          - { os: macos-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.14" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -29,9 +35,9 @@ jobs:
         # Borg looks up the host name on every start, which takes about 35 s per command on these runners.
         if: runner.os == 'macOS'
         run: sudo scutil --set HostName localhost
-      - name: Pull the test image
+      - name: Pull the test images
         if: runner.os == 'Linux'
-        run: docker pull alpine:3
+        run: for i in alpine:3 postgres:16-alpine mariadb:11 mysql:8.4; do docker pull -q "$i" & done; wait
       - run: uv run --locked --python ${{ matrix.python }} pytest -q -rs
   lint:
     runs-on: ubuntu-latest

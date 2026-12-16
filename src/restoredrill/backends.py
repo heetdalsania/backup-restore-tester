@@ -65,9 +65,23 @@ def parse_time(value: str, *, naive_is_local: bool = False) -> datetime:
     return dt
 
 
-def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: str | Path | None = None) -> str:
+class Space:
+    """Keeps a restore from filling the disk it lands on."""
+
+    def __init__(self, drill: Drill, target: Path):
+        self.target, self.floor = target, drill.min_free_gb * 1e9
+
+    def check(self, need: int = 0) -> None:
+        free = shutil.disk_usage(self.target).free
+        if free - need < self.floor:
+            what = f"this restore needs {need / 1e9:.1f} GB and " if need else ""
+            raise RestoreError(f"not enough disk space: {what}{free / 1e9:.1f} GB is free in {self.target.parent.parent}, and min_free_gb "
+                               f"keeps {self.floor / 1e9:g} GB unused (set sandbox_root to a larger disk, or use include)")
+
+
+def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: str | Path | None = None, space: Space | None = None) -> str:
     try:
-        proc = run_group(cmd, timeout=timeout, env={**os.environ, **(env or {})}, cwd=cwd)
+        proc = run_group(cmd, timeout=timeout, env={**os.environ, **(env or {})}, cwd=cwd, watch=space.check if space else None)
     except FileNotFoundError:
         raise RestoreError(f"command not found: {cmd[0]} (install it or set the 'binary' option)") from None
     except subprocess.TimeoutExpired:
@@ -94,6 +108,7 @@ def restore_dir(drill: Drill, target: Path) -> RestoreResult:
     if drill.opt("latest_child", False):
         children = [c for c in src.iterdir() if c.is_dir() and not c.name.startswith(".")]
         src = _newest(children)
+    Space(drill, target).check(sum(f.lstat().st_size for f in src.rglob("*") if f.is_file()))
     shutil.copytree(src, target, dirs_exist_ok=True, symlinks=True)
     return RestoreResult(Snapshot(id=src.name, time=_mtime(src), description=str(src)), target)
 
@@ -125,9 +140,15 @@ def _tar_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
 
 def restore_tar(drill: Drill, target: Path) -> RestoreResult:
     archive = _pick_archive(drill)
+    space = Space(drill, target)
+
+    def checked(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+        space.check(member.size)  # a compressed archive does not say how large it is until it is read
+        return _tar_filter(member, dest)
+
     try:
         with tarfile.open(archive) as tf:
-            tf.extractall(target, filter=_tar_filter)
+            tf.extractall(target, filter=checked)
     except (tarfile.TarError, OSError, EOFError, zlib.error, lzma.LZMAError) as e:
         # EOFError is what a truncated .tar.gz raises; zlib/lzma errors mean corrupted compression.
         raise RestoreError(f"could not extract {archive.name}: {type(e).__name__}: {e}") from None
@@ -146,7 +167,14 @@ def restore_zip(drill: Drill, target: Path) -> RestoreResult:
                 dest = (target / member).resolve()
                 if not dest.is_relative_to(root):
                     raise RestoreError(f"unsafe path in {archive.name}: {member}")
+            Space(drill, target).check(sum(i.file_size for i in zf.infolist()))
             zf.extractall(target)
+            for info in zf.infolist():  # zipfile does not restore times, and newest_file depends on them
+                try:
+                    when = datetime(*info.date_time).timestamp()
+                    os.utime(target / info.filename, (when, when))
+                except (ValueError, OSError, OverflowError):
+                    pass
     except zipfile.BadZipFile as e:
         raise RestoreError(f"could not open {archive.name}: {e}") from None
     return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
@@ -156,6 +184,7 @@ def restore_sqlite(drill: Drill, target: Path) -> RestoreResult:
     db = _pick_archive(drill)
     dest = target / db.name
     target.mkdir(parents=True, exist_ok=True)
+    Space(drill, target).check(db.stat().st_size)
     # Use SQLite's backup API so a database captured mid-write is copied consistently.
     try:
         src = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
@@ -186,7 +215,9 @@ def _choose(snapshots: list[Snapshot], wanted: str) -> Snapshot:
 
 def restore_restic(drill: Drill, target: Path) -> RestoreResult:
     binary = drill.opt("binary", "restic")
-    base = [binary, "-r", drill.opt("repo")]
+    # Restic writes a lock file to the repository even for reading. Without it a drill never writes there, works on a
+    # read-only repository and cannot leave a stale lock that blocks the next prune.
+    base = [binary, "--no-lock", "-r", drill.opt("repo")]
     if drill.opt("password_file"):
         base += ["--password-file", drill.opt("password_file")]
     listing = base + ["snapshots", "--json"]
@@ -203,7 +234,7 @@ def restore_restic(drill: Drill, target: Path) -> RestoreResult:
     cmd = base + ["restore", snap.id, "--target", str(target)]
     for inc in _as_list(drill.opt("include")):
         cmd += ["--include", inc]
-    run(cmd, timeout=drill.timeout_seconds)
+    run(cmd, timeout=drill.timeout_seconds, space=Space(drill, target))
     return RestoreResult(snap, target)
 
 
@@ -223,7 +254,7 @@ def restore_borg(drill: Drill, target: Path) -> RestoreResult:
     snap = _choose(snaps, drill.opt("snapshot", "latest"))
     target.mkdir(parents=True, exist_ok=True)
     cmd = [binary, "extract", f"{repo}::{snap.id}"] + _as_list(drill.opt("include"))
-    run(cmd, timeout=drill.timeout_seconds, env=env, cwd=target)
+    run(cmd, timeout=drill.timeout_seconds, env=env, cwd=target, space=Space(drill, target))
     return RestoreResult(snap, target)
 
 
@@ -244,7 +275,7 @@ def restore_kopia(drill: Drill, target: Path) -> RestoreResult:
         for s in raw
     ]
     snap = _choose(snaps, drill.opt("snapshot", "latest"))
-    run([binary, "snapshot", "restore", snap.id, str(target)] + common, timeout=drill.timeout_seconds, env=env)
+    run([binary, "snapshot", "restore", snap.id, str(target)] + common, timeout=drill.timeout_seconds, env=env, space=Space(drill, target))
     return RestoreResult(snap, target)
 
 
@@ -256,7 +287,7 @@ def restore_command(drill: Drill, target: Path) -> RestoreResult:
     """
     target.mkdir(parents=True, exist_ok=True)
     cmd = drill.opt("restore_command").replace("{target}", _shell_quote(str(target)))
-    run(["/bin/sh", "-c", cmd], timeout=drill.timeout_seconds)
+    run(["/bin/sh", "-c", cmd], timeout=drill.timeout_seconds, space=Space(drill, target))
     when = None
     if drill.opt("snapshot_time_command"):
         out = run(["/bin/sh", "-c", drill.opt("snapshot_time_command")], timeout=120).strip()
@@ -278,6 +309,8 @@ BACKENDS = {
 
 
 def restore(drill: Drill, target: Path) -> RestoreResult:
+    target.mkdir(parents=True, exist_ok=True)
+    Space(drill, target).check()
     return BACKENDS[drill.source](drill, target)
 
 

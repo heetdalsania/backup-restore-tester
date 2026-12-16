@@ -48,6 +48,14 @@ def _age(hours: float | None) -> str:
     return f"{hours:.0f} h ago" if hours < 48 else f"{hours / 24:.0f} days ago"
 
 
+def _took(seconds: float | None) -> str:
+    """The measured restore time, the number to plan an outage around."""
+    if seconds is None:
+        return ""
+    text = f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min" if seconds < 5400 else f"{seconds / 3600:.1f} h"
+    return f"Restored in {'under 1 s' if seconds < 1 else text}, "
+
+
 def _why(run: dict) -> str:
     return run.get("error") or "; ".join(f"{c['name']}: {c['detail']}" for c in run["checks"] if not c["ok"])
 
@@ -85,7 +93,7 @@ def html_report(rows: list[dict], recent: list[dict], note: str = "") -> str:
         items.append(
             f'<li><div class="row"><span class="name">{_e(r["drill"])}</span><span class="state {cls}">{state}{streak}</span></div>'
             f'{_strip(runs)}<div class="row muted"><span>Last proven restore: {_e(_when(r["last_proven"]))}'
-            f'{" UTC" if r["last_proven"] else ""}</span><span>{_age(r["proven_age_hours"])}</span></div>'
+            f'{" UTC" if r["last_proven"] else ""}</span><span>{_took(r.get("restore_seconds"))}{_age(r["proven_age_hours"])}</span></div>'
             + (f'<p class="why {cls}">{_e(why)}</p>' if why else "") + "</li>")
 
     table = []

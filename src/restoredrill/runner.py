@@ -33,6 +33,7 @@ class DrillResult:
     snapshot_age_hours: float | None = None
     restored_files: int = 0
     restored_bytes: int = 0
+    restore_seconds: float | None = None
     error: str | None = None
     checks: list[CheckResult] = field(default_factory=list)
     sandbox: str | None = None
@@ -147,7 +148,9 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
     result.sandbox = str(sandbox)
     try:
         try:
+            restoring = time.monotonic()
             restored = backends.restore(drill, target)
+            result.restore_seconds = round(time.monotonic() - restoring, 1)
         except backends.RestoreError as e:
             result.error = f"restore failed: {e}"
             return result
@@ -181,7 +184,7 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
             if drill.sandbox == "docker" and c.type == "command":
                 result.checks.append(_docker_check(drill, c, restored.root))
             else:
-                result.checks.append(run_check(c, restored.root))
+                result.checks.append(run_check(c, restored.root, drill.opt("docker_binary", "docker")))
 
         result.ok = all(c.ok for c in result.checks)
         return result
@@ -192,12 +195,13 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
         else:
             result.cleanup_error = _remove_sandbox(drill, sandbox)
             result.sandbox = str(sandbox) if result.cleanup_error else None
-        if not result.ok and drill.on_failure:
-            _notify(drill.on_failure, result)
+        hook = drill.on_success if result.ok else drill.on_failure
+        if hook:
+            _notify(hook, result)
 
 
 def _notify(command: str, result: DrillResult) -> None:
-    """Run the on_failure hook with the result as JSON on stdin and summary vars in the env."""
+    """Run the on_failure or on_success hook with the result as JSON on stdin and summary vars in the env."""
     summary = result.error or "; ".join(f"{c.name}: {c.detail}" for c in result.checks if not c.ok)
     env = {
         **os.environ,

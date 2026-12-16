@@ -6,8 +6,10 @@
 [defaults]
 max_age_hours = 26          # fail if the newest snapshot is older than this
 timeout_seconds = 3600
-# on_failure gets the result as JSON on stdin and $DRILL_NAME / $DRILL_SUMMARY in its environment.
+min_free_gb = 5             # never let a restore leave less free disk space than this
+# Both hooks get the result as JSON on stdin and $DRILL_NAME / $DRILL_SUMMARY in its environment.
 # on_failure = "curl -s -d \"$DRILL_NAME: $DRILL_SUMMARY\" https://ntfy.sh/my-private-topic"
+# on_success = "curl -fsS https://hc-ping.com/YOUR-ID"    # tells you when drills stop running at all
 
 # A restic repository: restore the latest snapshot tagged "nightly" and check the app's data.
 [drill.nextcloud]
@@ -35,24 +37,23 @@ manifest = "nextcloud.manifest.json"
 path = "srv/nextcloud/data"
 sample = 500
 
-# A Postgres dump inside nightly tarballs: load it into a throwaway container, query it.
-[drill.postgres]
+# A database dump inside nightly tarballs: load it into a throwaway Postgres container and look inside.
+# Needs Docker or Podman. Use type = "mysql" for MySQL and MariaDB dumps.
+[drill.shop-database]
 source = "tar"
-path = "/mnt/backup/pg/*.tar.gz"
-sandbox = "docker"
-docker_image = "postgres:16"
-docker_user = "postgres"   # initdb refuses to run as root
+path = "/mnt/backup/shop/*.tar.gz"
 
-[[drill.postgres.checks]]
-type = "command"
-name = "dump loads and has orders"
-run = """
-export PGDATA=/tmp/pg && initdb -U postgres >/dev/null && pg_ctl -o '-c listen_addresses=' -w start >/dev/null &&
-pg_restore -U postgres -d postgres --no-owner app.dump &&
-psql -U postgres -tAc 'select count(*) > 100 from orders'
-"""
-expect_output = "t"
-timeout = 1200
+[[drill.shop-database.checks]]
+type = "postgres"
+path = "dumps/shop-*.dump"        # the newest match
+min_rows = { orders = 1000, users = 50 }
+query = "SELECT max(created_at) > now() - interval '3 days' FROM orders"
+
+# Catch a backup job that runs every night but keeps saving the same old files.
+[[drill.shop-database.checks]]
+type = "newest_file"
+path = "dumps"
+max_age_hours = 30
 
 # A Borg repository with a passphrase file.
 [drill.home]

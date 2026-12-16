@@ -93,7 +93,7 @@ def run(report: str | None = None) -> int:
                 print(f"wrote {report}\n")
         finally:
             history.close()
-        print("A check that only asks " + paint("is there a recent file?", "bold", True) + " would have passed all three.")
+        print("A check that only asks " + paint('"is there a recent file?"', "bold", True) + " would have passed all three.")
         print("Next: `restore-drill init` writes a drill file to edit for your own backups.")
         return 0 if [r.ok for r in results] == [True, False, False] else 1
     finally:

@@ -102,6 +102,21 @@ def test_real_restic_wrong_password(tmp_path, restic_repo, source_tree):
 
 
 @needs("restic")
+def test_real_restic_reads_a_read_only_repository(tmp_path, restic_repo, source_tree):
+    """Nothing is written to the repository, not even a lock."""
+    dirs = [restic_repo, *(p for p in restic_repo.rglob("*") if p.is_dir())]
+    for d in dirs:
+        d.chmod(0o555)
+    try:
+        r = run_drill(restic_drill(tmp_path, restic_repo, source_tree))
+        assert r.ok, r
+    finally:
+        for d in dirs:
+            d.chmod(0o755)
+    assert not list((restic_repo / "locks").iterdir())
+
+
+@needs("restic")
 def test_real_restic_damaged_repo(tmp_path, restic_repo, source_tree):
     damage(restic_repo, "data")
     failed(run_drill(restic_drill(tmp_path, restic_repo, source_tree)))

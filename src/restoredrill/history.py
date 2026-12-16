@@ -62,7 +62,7 @@ class History:
                 "SELECT started, ok, error, snapshot_id FROM runs WHERE drill=? ORDER BY started DESC, id DESC LIMIT 1", (name,)
             ).fetchone()
             good = self.con.execute(
-                "SELECT started, snapshot_id, snapshot_time FROM runs WHERE drill=? AND ok=1 ORDER BY started DESC, id DESC LIMIT 1",
+                "SELECT started, snapshot_id, result_json FROM runs WHERE drill=? AND ok=1 ORDER BY started DESC, id DESC LIMIT 1",
                 (name,),
             ).fetchone()
             streak = 0
@@ -79,6 +79,7 @@ class History:
                 "last_proven_snapshot": good[1] if good else None,
                 "proven_age_hours": None,
                 "failing_streak": streak,
+                "restore_seconds": json.loads(good[2]).get("restore_seconds") if good else None,
             }
             if good:
                 row["proven_age_hours"] = round((now - datetime.fromisoformat(good[0])).total_seconds() / 3600, 1)
@@ -91,7 +92,8 @@ def format_result(r: DrillResult, colour: bool = False) -> str:
     lines = [f"{mark} {r.drill}  ({r.seconds:.1f}s)"]
     if r.snapshot_id:
         age = f", {r.snapshot_age_hours:.1f} h old" if r.snapshot_age_hours is not None else ""
-        lines.append(f"  snapshot {r.snapshot_id}{age}: restored {r.restored_files} files, {_human(r.restored_bytes)}")
+        lines.append(f"  snapshot {_short(r.snapshot_id)}{age}: restored {r.restored_files} files, {_human(r.restored_bytes)}"
+                     + (f" in {r.restore_seconds:.1f} s" if r.restore_seconds is not None else ""))
     if r.error:
         lines.append(f"  error: {r.error}")
     for c in r.checks:
@@ -142,7 +144,20 @@ def prometheus(rows: list[dict]) -> str:
     ]
     for r in rows:
         out.append(f'restore_drill_failing_streak{{drill="{_label(r["drill"])}"}} {r["failing_streak"]}')
+    timed = [r for r in rows if r.get("restore_seconds") is not None]
+    if timed:
+        out += [
+            "# HELP restore_drill_restore_seconds How long the last proven restore took.",
+            "# TYPE restore_drill_restore_seconds gauge",
+        ]
+    for r in timed:
+        out.append(f'restore_drill_restore_seconds{{drill="{_label(r["drill"])}"}} {r["restore_seconds"]}')
     return "\n".join(out) + "\n"
+
+
+def _short(snapshot: str) -> str:
+    """Restic prints 64-digit IDs; the first 8 are how people refer to them."""
+    return snapshot[:8] if len(snapshot) == 64 and snapshot.isalnum() else snapshot
 
 
 def _human(n: float) -> str:

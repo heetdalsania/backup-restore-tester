@@ -11,7 +11,7 @@ Relative paths are resolved against the drill file. `[defaults]` sets any drill 
 | `source` | Required | Optional | How it restores |
 |---|---|---|---|
 | `restic` | `repo` | `password_file`, `host`, `tag`, `include`, `snapshot`, `binary` | `restic restore` |
-| `borg` | `repo` | `passphrase_file`, `include`, `snapshot`, `binary` | `borg extract` |
+| `borg` (1.x) | `repo` | `passphrase_file`, `include`, `snapshot`, `binary` | `borg extract` |
 | `kopia` | | `password_file`, `config_file`, `snapshot_source`, `snapshot`, `binary` | `kopia restore` |
 | `tar`, `zip` | `path` | | the newest archive matching a glob |
 | `sqlite` | `path` | | SQLite's online-backup API |
@@ -34,7 +34,8 @@ For `tar`, `zip`, `sqlite` and `dir`, the backup's age is the file's modificatio
 | `sandbox_root` | where temporary restores go |
 | `keep_sandbox`, `keep_on_failure` | keep the restored files for inspection |
 | `allow_empty` | accept a restore that produces no files |
-| `on_failure` | shell command to run when the drill fails |
+| `min_free_gb` | stop before free disk space falls below this (default 1, 0 turns it off) |
+| `on_failure`, `on_success` | shell command to run after the drill |
 
 ## Checks
 
@@ -47,6 +48,8 @@ the restored tree and cannot leave it.
 | `min_files` | `count`, `path` | the subtree has at least this many files |
 | `min_bytes` | `bytes`, `path` | the subtree is at least this large |
 | `manifest` | `manifest`, `path`, `sample` | files match SHA-256 hashes taken from the live system |
+| `newest_file` | `max_age_hours`, `path` | something in the subtree changed this recently, which catches a job that keeps saving the same old files |
+| `postgres`, `mysql` | `path`, `min_rows`, `query`, `expect`, `database`, `image`, `timeout` | the dump loads into a throwaway database with the rows you expect |
 | `sqlite` | `path`, `min_rows`, `query`, `expect` | `PRAGMA integrity_check` is ok, tables have enough rows, and the query returns the expected value |
 | `command` | `run`, `expect_output`, `timeout` | the command exits 0 and prints the expected text |
 | `http` | `url`, `status`, `contains`, `wait_seconds` | a URL answers as expected, for an app a command check started |
@@ -57,7 +60,35 @@ Hash the live data right after each backup, then compare a sample at drill time:
 restore-drill manifest /srv/photos -o photos.manifest.json
 ```
 
-## Loading a Postgres dump
+## Database dumps
 
-`examples/drills.toml` has a complete drill that loads a dump into a throwaway container and counts rows.
-Set `docker_user = "postgres"`, because `initdb` refuses to run as root.
+```toml
+[[drill.shop.checks]]
+type = "postgres"
+path = "dumps/shop-*.dump"
+min_rows = { orders = 1000, "audit.events" = 1 }
+query = "SELECT max(created_at) > now() - interval '3 days' FROM orders"
+```
+
+The check starts a database container with no network, streams the dump into it, looks inside and removes it. It needs
+Docker. Podman should work with `docker_binary = "podman"`, but is not tested yet. Any of these fails the check:
+
+- the dump is empty, cut off or doesn't load
+- it loads but holds no tables
+- a table has too few rows
+- the query returns false, 0 or nothing, or something other than `expect`
+
+| | `postgres` | `mysql` |
+|---|---|---|
+| Works with | `pg_dump` plain and custom format, `pg_dumpall` | `mysqldump`, `mariadb-dump` |
+| Compressed dumps | gzip, zstd | gzip, zstd |
+| Default image | `postgres:18` | `mysql:8.4` or `mariadb:11`, chosen from the dump |
+| Not supported | directory format (`pg_dump -Fd`) | |
+
+- **`path`** can be a pattern. The newest match is used.
+- **`image`** should be at least as new as the server that made the dump, and include any extensions it uses, for example `postgis/postgis:17-3.5`.
+- **`database`** names the one to look in, which matters for `pg_dumpall` and `mysqldump --all-databases`.
+- **`timeout`** is 1800 seconds unless you change it, and includes downloading the image the first time.
+
+Roles the dump mentions are created for you, so ownership and grants don't stop the load. The container needs enough disk space
+for the dump and the loaded database, inside Docker's own storage, which `min_free_gb` does not watch.
