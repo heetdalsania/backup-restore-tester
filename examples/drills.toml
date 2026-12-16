@@ -41,6 +41,7 @@ source = "tar"
 path = "/mnt/backup/pg/*.tar.gz"
 sandbox = "docker"
 docker_image = "postgres:16"
+docker_user = "postgres"   # initdb refuses to run as root
 
 [[drill.postgres.checks]]
 type = "command"

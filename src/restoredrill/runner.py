@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +18,7 @@ from pathlib import Path
 from . import backends
 from .checks import CheckResult, run_check
 from .config import Check, Drill
+from .proc import run_group
 
 
 @dataclass
@@ -31,6 +35,7 @@ class DrillResult:
     error: str | None = None
     checks: list[CheckResult] = field(default_factory=list)
     sandbox: str | None = None
+    cleanup_error: str | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -53,17 +58,24 @@ def _docker_check(drill: Drill, c: Check, root: Path) -> CheckResult:
     """Run a command check inside a container with the restored tree mounted read-write at /restore."""
     start = time.monotonic()
     binary = drill.opt("docker_binary", "docker")
+    container = f"restore-drill-{uuid.uuid4().hex[:12]}"
+    user = drill.opt("docker_user")
     cmd = [
-        binary, "run", "--rm", "--network", drill.opt("docker_network", "none"),
+        binary, "run", "--rm", "--name", container, "--network", drill.opt("docker_network", "none"),
+        *(["--user", str(user)] if user else []),
         "-v", f"{root}:/restore", "-w", "/restore", "-e", "RESTORE_ROOT=/restore",
         drill.docker_image, "/bin/sh", "-c", c.options["run"],
     ]
     timeout = int(c.options.get("timeout", 600))
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = run_group(cmd, timeout=timeout)
     except FileNotFoundError:
         return CheckResult(c.label(), False, f"{binary} not found", 0.0)
-    except subprocess.TimeoutExpired:
+    except BaseException as e:
+        # Stopping the docker client does not stop the container, so remove it by name.
+        _quiet([binary, "rm", "-f", container])
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
         return CheckResult(c.label(), False, f"timed out after {timeout}s", float(timeout))
     lines = (proc.stdout + proc.stderr).strip().splitlines()
     tail = lines[-1] if lines else ""
@@ -73,6 +85,45 @@ def _docker_check(drill: Drill, c: Check, root: Path) -> CheckResult:
         ok, tail = False, f"output did not contain {expect!r}"
     detail = f"exit {proc.returncode}" + (f": {tail}" if tail else "")
     return CheckResult(c.label(), ok, detail, round(time.monotonic() - start, 3))
+
+
+def _quiet(cmd: list[str]) -> None:
+    try:
+        run_group(cmd, timeout=60)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _remove_sandbox(drill: Drill, sandbox: Path) -> str | None:
+    """Delete the sandbox. Returns a warning if restored data is still on disk afterwards."""
+
+    def unlock(func, path, _exc):
+        # Restored directories can be read-only, which stops their contents being deleted.
+        for p in (os.path.dirname(path), path):
+            try:
+                if not os.path.islink(p):
+                    os.chmod(p, stat.S_IRWXU)
+            except OSError:
+                pass
+        try:
+            # A directory that could not be listed still has its contents, so start it again.
+            shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+        except OSError:
+            pass
+
+    for _ in range(2):
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(sandbox, onexc=unlock)
+        else:
+            shutil.rmtree(sandbox, onerror=unlock)
+        if not sandbox.exists():
+            return None
+        if drill.sandbox == "docker":
+            # Files a container wrote as root can only be deleted as root, so let a container do it.
+            _quiet([drill.opt("docker_binary", "docker"), "run", "--rm", "--network", "none", "--user", "0",
+                    "--entrypoint", "/bin/sh", "-v", f"{sandbox}:/sandbox", drill.docker_image,
+                    "-c", "rm -rf /sandbox/restore"])
+    return f"could not delete the sandbox; restored data is still at {sandbox}"
 
 
 def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
@@ -132,8 +183,8 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
         if drill.keep_sandbox or (not result.ok and drill.opt("keep_on_failure", False)):
             pass
         else:
-            shutil.rmtree(sandbox, ignore_errors=True)
-            result.sandbox = None
+            result.cleanup_error = _remove_sandbox(drill, sandbox)
+            result.sandbox = str(sandbox) if result.cleanup_error else None
         if not result.ok and drill.on_failure:
             _notify(drill.on_failure, result)
 
@@ -148,6 +199,6 @@ def _notify(command: str, result: DrillResult) -> None:
         "DRILL_SNAPSHOT": result.snapshot_id or "",
     }
     try:
-        subprocess.run(["/bin/sh", "-c", command], input=json.dumps(result.to_dict()), text=True, env=env, timeout=120, capture_output=True)
+        run_group(["/bin/sh", "-c", command], input=json.dumps(result.to_dict()), env=env, timeout=120)
     except (subprocess.TimeoutExpired, OSError):
         pass

@@ -1,13 +1,13 @@
 import json
 import os
 import shutil
-import sqlite3
 import tarfile
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from conftest import make_fake_tool
 
 from restoredrill import backends
 from restoredrill.checks import build_manifest
@@ -15,8 +15,6 @@ from restoredrill.cli import main
 from restoredrill.config import ConfigError, load, parse
 from restoredrill.history import History, format_status, html_report, prometheus
 from restoredrill.runner import run_drill
-
-from conftest import make_fake_tool
 
 
 def drill_from(toml_text: str, tmp_path: Path):

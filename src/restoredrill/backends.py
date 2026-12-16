@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Drill
+from .proc import run_group
 
 
 class RestoreError(RuntimeError):
@@ -66,14 +67,7 @@ def parse_time(value: str, *, naive_is_local: bool = False) -> datetime:
 
 def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: str | Path | None = None) -> str:
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, **(env or {})},
-            cwd=cwd,
-        )
+        proc = run_group(cmd, timeout=timeout, env={**os.environ, **(env or {})}, cwd=cwd)
     except FileNotFoundError:
         raise RestoreError(f"command not found: {cmd[0]} (install it or set the 'binary' option)") from None
     except subprocess.TimeoutExpired:
@@ -223,7 +217,7 @@ def restore_kopia(drill: Drill, target: Path) -> RestoreResult:
         common += ["--config-file", drill.opt("config_file")]
     env = {}
     if drill.opt("password_file"):
-        env["KOPIA_PASSWORD"] = Path(drill.opt("password_file")).read_text().strip()
+        env["KOPIA_PASSWORD"] = Path(drill.opt("password_file")).read_text(encoding="utf-8").strip()
     listing = [binary, "snapshot", "list", "--json"] + common
     if drill.opt("snapshot_source"):
         listing.append(drill.opt("snapshot_source"))

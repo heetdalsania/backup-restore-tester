@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Check
+from .proc import run_group
 
 
 @dataclass
@@ -72,7 +73,7 @@ def check_manifest(c: Check, root: Path) -> tuple[bool, str]:
     The manifest is JSON: {"files": {"relative/path": "sha256hex", ...}}. `sample` limits how
     many entries are hashed (deterministic: sorted, evenly spaced) for large trees.
     """
-    manifest = json.loads(Path(c.options["manifest"]).read_text())
+    manifest = json.loads(Path(c.options["manifest"]).read_text(encoding="utf-8"))
     files: dict[str, str] = manifest["files"]
     prefix = c.options.get("path", "")
     items = sorted(files.items())
@@ -134,11 +135,9 @@ def check_command(c: Check, root: Path) -> tuple[bool, str]:
     """Run a shell command with the restore root as cwd and $RESTORE_ROOT set."""
     timeout = int(c.options.get("timeout", 600))
     try:
-        proc = subprocess.run(
+        proc = run_group(
             ["/bin/sh", "-c", c.options["run"]],
             cwd=root,
-            capture_output=True,
-            text=True,
             timeout=timeout,
             env={**os.environ, "RESTORE_ROOT": str(root)},
         )

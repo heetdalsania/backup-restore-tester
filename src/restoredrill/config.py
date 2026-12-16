@@ -99,7 +99,7 @@ PATH_KEYS = {"path", "repo", "password_file", "passphrase_file", "config_file", 
 def load(path: str | Path) -> list[Drill]:
     path = Path(path)
     try:
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise ConfigError(f"config file not found: {path}") from None
     except tomllib.TOMLDecodeError as e:

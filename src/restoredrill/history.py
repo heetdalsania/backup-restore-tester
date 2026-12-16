@@ -98,6 +98,8 @@ def format_result(r: DrillResult) -> str:
         lines.append(f"  {'✓' if c.ok else '✗'} {c.name}: {c.detail}")
     if r.sandbox:
         lines.append(f"  sandbox kept at {r.sandbox}")
+    if r.cleanup_error:
+        lines.append(f"  warning: {r.cleanup_error}")
     return "\n".join(lines)
 
 

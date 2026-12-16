@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
 from pathlib import Path
 
 from . import __version__
@@ -34,7 +36,7 @@ def default_db() -> Path:
 def _write(path: str, text: str) -> None:
     p = Path(path)
     tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(p)  # atomic, so a scraper never reads a half-written file
 
 
@@ -68,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate", help="check the drill file")
 
     args = ap.parse_args(argv)
+    # Turn SIGTERM (systemd stop, kill) into a normal exit so the sandbox is still deleted.
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     if args.cmd == "manifest":
         root = Path(args.dir)

@@ -11,10 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from test_drills import drill_from
 
 from restoredrill.runner import run_drill
-
-from test_drills import drill_from
 
 PASSWORD = "throwaway-test-only"
 CHECKS = """

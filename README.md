@@ -39,11 +39,11 @@ account and no telemetry, and it touches the network only when a check asks it t
 ## Quick start
 
 ```bash
-uv tool install .
+uv tool install git+https://github.com/heetdalsania/restore-drill
 ```
 
 ```bash
-cp examples/drills.toml drills.toml
+curl -o drills.toml https://raw.githubusercontent.com/heetdalsania/restore-drill/main/examples/drills.toml
 ```
 
 Edit the paths, then:
@@ -85,14 +85,20 @@ History is kept in `~/.local/state/restore-drill/history.db`. Use `--db` to put 
   Set `keep_sandbox` or `keep_on_failure` to `true` to inspect it.
 - A restore needs as much free disk space as the data being restored. Use `include` to drill a subset.
 - With `sandbox = "docker"`, `command` checks run inside a container (`docker_image`), with the restored tree at `/restore` and networking off.
+  It runs as the image's default user unless `docker_user` is set (Postgres, for one, refuses to run as root).
+- On a Mac, Docker can only see folders shared with its VM. Colima shares just your home folder, so set
+  `sandbox_root` to a folder inside it, or the container will see an empty `/restore`.
+- A check that times out is killed along with everything it started, containers included. If a sandbox can't be
+  deleted, the result says so and gives its path.
+- The drill file runs shell commands as you. Treat it like a crontab: only run ones you trust.
 - Check paths cannot escape the restore root. Tar extraction uses Python's `data` filter, and zip entries are validated.
 
 ## Status
 
-v0.1, early. The 54 tests cover every source, check and report, plus the CLI. Restic (0.20), Borg (1.4) and
-Kopia (0.23) are also tested for real: each one backs up to a throwaway repository, restores, and must
-fail on a wrong password and on a damaged repository. Those tests are skipped if the program isn't
-installed. The Docker sandbox is tested only against a stand-in script.
+v0.1, early. Tested on macOS and Linux with Python 3.11 to 3.14. The tests cover every source, check and report,
+plus the CLI. Restic, Borg and Kopia are also tested for real: each one backs up to a throwaway repository,
+restores, and must fail on a wrong password and on a damaged repository. The Docker sandbox is tested against a
+real Docker engine. Tests for a program that isn't installed are skipped. Windows is not supported.
 
 ## Development
 
