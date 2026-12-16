@@ -25,6 +25,10 @@ jobs:
       - name: Install restic, Borg and Kopia
         if: runner.os == 'macOS'
         run: brew install restic borgbackup kopia
+      - name: Give the runner a name that resolves
+        # Borg looks up the host name on every start, which takes about 35 s per command on these runners.
+        if: runner.os == 'macOS'
+        run: sudo scutil --set HostName localhost
       - name: Pull the test image
         if: runner.os == 'Linux'
         run: docker pull alpine:3
