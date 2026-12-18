@@ -145,7 +145,7 @@ def check_database(c: Check, root: Path, binary: str = "docker") -> tuple[bool, 
     head, decompress = _head(dump)
     image = c.options.get("image") or default_image(c.type, head)
     timeout = int(c.options.get("timeout", 1800))
-    container = f"restore-drill-{uuid.uuid4().hex[:12]}"
+    container = f"backup-restore-tester-{uuid.uuid4().hex[:12]}"
     cmd = [binary, "run", "--rm", "-i", "--name", container, "--network", "none", "--user", "0", "--entrypoint", "/bin/sh",
            image, "-c", build_script(c, decompress)]
     try:

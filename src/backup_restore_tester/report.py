@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from . import __version__
 
-STRIP = 30  # runs shown in each drill's history strip
+STRIP = 30  # runs shown in each backup's history strip
 
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f7f5;--card:#fff;--ink:#1a211d;--muted:#5d6862;--line:#dfe4e0;--ok:#1d7a4c;--bad:#b3261e;--none:#8a948e;--none-bar:#d5dbd7}
@@ -17,8 +17,8 @@ body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink
 main{max-width:1000px;margin:0 auto;padding:2.5rem 1.25rem 4rem}
 h1{font-size:1.5rem;line-height:1.25;margin:0 0 .25rem;text-wrap:balance} h2{font-size:1.05rem;margin:2.5rem 0 .75rem}
 .muted{color:var(--muted)} p{margin:.25rem 0;max-width:70ch}
-.drills{list-style:none;margin:1.5rem 0 0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px}
-.drills li{padding:1rem 1.25rem;border-top:1px solid var(--line)} .drills li:first-child{border-top:0}
+.backups{list-style:none;margin:1.5rem 0 0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.backups li{padding:1rem 1.25rem;border-top:1px solid var(--line)} .backups li:first-child{border-top:0}
 .row{display:flex;flex-wrap:wrap;gap:.25rem 1rem;align-items:baseline;justify-content:space-between}
 .name{font-weight:600;overflow-wrap:anywhere} .state{font-weight:600}
 .ok{color:var(--ok)} .bad{color:var(--bad)} .none{color:var(--none)}
@@ -61,7 +61,7 @@ def _why(run: dict) -> str:
 
 
 def _strip(runs: list[dict]) -> str:
-    """The last runs, oldest first, padded on the left so every drill's strip has the same scale."""
+    """The last runs, oldest first, padded on the left so every backup's strip has the same scale."""
     bars = ["<i></i>"] * (STRIP - len(runs))
     for r in reversed(runs):
         state = "ok" if r["ok"] else "bad"
@@ -71,16 +71,16 @@ def _strip(runs: list[dict]) -> str:
 
 
 def html_report(rows: list[dict], recent: list[dict], note: str = "") -> str:
-    by_drill: dict[str, list[dict]] = {}
+    by_backup: dict[str, list[dict]] = {}
     for run in recent:
-        by_drill.setdefault(run["drill"], []).append(run)
+        by_backup.setdefault(run["backup"], []).append(run)
 
     failing = [r for r in rows if r["last_ok"] is False]
     unproven = [r for r in rows if r["last_ok"] is None]
     if failing:
         title = f"{len(failing)} of {len(rows)} backups failed {'its' if len(failing) == 1 else 'their'} last restore"
     elif unproven:
-        title = f"{len(unproven)} of {len(rows)} backups {'has' if len(unproven) == 1 else 'have'} never been drilled"
+        title = f"{len(unproven)} of {len(rows)} backups {'has' if len(unproven) == 1 else 'have'} never been tested"
     else:
         title = "Every backup passed its last restore"
 
@@ -88,10 +88,10 @@ def html_report(rows: list[dict], recent: list[dict], note: str = "") -> str:
     for r in rows:
         cls, state = ("none", "Not run yet") if r["last_ok"] is None else (("ok", "Restores") if r["last_ok"] else ("bad", "Failing"))
         streak = f", {r['failing_streak']} in a row" if r["failing_streak"] > 1 else ""
-        runs = by_drill.get(r["drill"], [])[:STRIP]
+        runs = by_backup.get(r["backup"], [])[:STRIP]
         why = (_why(runs[0]) if runs and not runs[0]["ok"] else "") or r["last_error"]
         items.append(
-            f'<li><div class="row"><span class="name">{_e(r["drill"])}</span><span class="state {cls}">{state}{streak}</span></div>'
+            f'<li><div class="row"><span class="name">{_e(r["backup"])}</span><span class="state {cls}">{state}{streak}</span></div>'
             f'{_strip(runs)}<div class="row muted"><span>Last proven restore: {_e(_when(r["last_proven"]))}'
             f'{" UTC" if r["last_proven"] else ""}</span><span>{_took(r.get("restore_seconds"))}{_age(r["proven_age_hours"])}</span></div>'
             + (f'<p class="why {cls}">{_e(why)}</p>' if why else "") + "</li>")
@@ -99,17 +99,17 @@ def html_report(rows: list[dict], recent: list[dict], note: str = "") -> str:
     table = []
     for run in recent[:50]:
         cls = "ok" if run["ok"] else "bad"
-        table.append(f'<tr><td>{_e(_when(run["started"]))}</td><td>{_e(run["drill"])}</td><td class="{cls}">{"pass" if run["ok"] else "FAIL"}</td>'
+        table.append(f'<tr><td>{_e(_when(run["started"]))}</td><td>{_e(run["backup"])}</td><td class="{cls}">{"pass" if run["ok"] else "FAIL"}</td>'
                      f'<td>{_e((run["snapshot_id"] or "")[:24])}</td><td class="why">{_e("" if run["ok"] else _why(run))}</td></tr>')
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Restore drills</title><style>{CSS}</style></head><body><main>
+<title>Restore tests</title><style>{CSS}</style></head><body><main>
 <h1>{title}</h1>
-<p class="muted">{_e(note + " " if note else "")}Generated {generated} UTC. A backup counts as proven only when a drill restored it and every check passed. Bars show the last {STRIP} runs, newest on the right.</p>
-<ul class="drills">{"".join(items)}</ul>
+<p class="muted">{_e(note + " " if note else "")}Generated {generated} UTC. A backup counts as proven only when a test restored it and every check passed. Bars show the last {STRIP} runs, newest on the right.</p>
+<ul class="backups">{"".join(items)}</ul>
 <h2>Recent runs</h2>
-<div class="scroll"><table><tr><th>Started (UTC)</th><th>Drill</th><th>Result</th><th>Snapshot</th><th>What failed</th></tr>{"".join(table)}</table></div>
-<p class="muted" style="margin-top:2rem">restore-drill {__version__}</p>
+<div class="scroll"><table><tr><th>Started (UTC)</th><th>Backup</th><th>Result</th><th>Snapshot</th><th>What failed</th></tr>{"".join(table)}</table></div>
+<p class="muted" style="margin-top:2rem">backup-restore-tester {__version__}</p>
 </main></body></html>
 """

@@ -1,10 +1,10 @@
 # Configuration
 
-A drill file is TOML with one table per backup. `restore-drill init` writes a commented one, and
-`restore-drill validate` checks it without restoring anything. A misspelt or misplaced key is an error, so a typo
+The config file is TOML with one table per backup. `backup-restore-tester init` writes a commented one, and
+`backup-restore-tester validate` checks it without restoring anything. A misspelt or misplaced key is an error, so a typo
 can't quietly switch a check off.
 
-Relative paths are resolved against the drill file. `[defaults]` sets any drill option for every drill.
+Relative paths are resolved against the config file. `[defaults]` sets any backup option for every backup.
 
 ## Sources
 
@@ -23,7 +23,7 @@ The latest snapshot is used unless `snapshot` names one. Repositories can be rem
 
 For `tar`, `zip`, `sqlite` and `dir`, the backup's age is the file's modification time.
 
-## Drill options
+## Backup options
 
 | Option | Meaning |
 |---|---|
@@ -35,11 +35,11 @@ For `tar`, `zip`, `sqlite` and `dir`, the backup's age is the file's modificatio
 | `keep_sandbox`, `keep_on_failure` | keep the restored files for inspection |
 | `allow_empty` | accept a restore that produces no files |
 | `min_free_gb` | stop before free disk space falls below this (default 1, 0 turns it off) |
-| `on_failure`, `on_success` | shell command to run after the drill |
+| `on_failure`, `on_success` | shell command to run after the test |
 
 ## Checks
 
-Add as many `[[drill.NAME.checks]]` tables as you need. Each takes a `type` and an optional `name`. Paths are relative to
+Add as many `[[backup.NAME.checks]]` tables as you need. Each takes a `type` and an optional `name`. Paths are relative to
 the restored tree and cannot leave it.
 
 | `type` | Options | Passes when |
@@ -54,16 +54,16 @@ the restored tree and cannot leave it.
 | `command` | `run`, `expect_output`, `timeout` | the command exits 0 and prints the expected text |
 | `http` | `url`, `status`, `contains`, `wait_seconds` | a URL answers as expected, for an app a command check started |
 
-Hash the live data right after each backup, then compare a sample at drill time:
+Hash the live data right after each backup, then compare a sample at test time:
 
 ```bash
-restore-drill manifest /srv/photos -o photos.manifest.json
+backup-restore-tester manifest /srv/photos -o photos.manifest.json
 ```
 
 ## Database dumps
 
 ```toml
-[[drill.shop.checks]]
+[[backup.shop.checks]]
 type = "postgres"
 path = "dumps/shop-*.dump"
 min_rows = { orders = 1000, "audit.events" = 1 }

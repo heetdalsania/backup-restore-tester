@@ -1,11 +1,11 @@
 [project]
-name = "restore-drill"
+name = "backup-restore-tester"
 dynamic = ["version", "readme"]
-description = "Prove your backups restore: scheduled restore drills into a throwaway sandbox, with checks and a 'last proven restorable' record."
+description = "Test that your backups actually restore: automatic restore tests for restic, Borg, Kopia, tar/zip and Postgres/MySQL backups."
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Heet Dalsania" }]
-keywords = ["backup", "restore", "restore-test", "restic", "borg", "kopia", "postgres", "mysql", "disaster-recovery", "self-hosted"]
+keywords = ["backup", "restore", "restore-test", "backup-testing", "backup-verification", "restic", "borg", "kopia", "postgres", "mysql", "disaster-recovery", "self-hosted"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -22,13 +22,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
-restore-drill = "restoredrill.cli:main"
+backup-restore-tester = "backup_restore_tester.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/heetdalsania/restore-drill"
-Issues = "https://github.com/heetdalsania/restore-drill/issues"
-Documentation = "https://github.com/heetdalsania/restore-drill/tree/main/docs"
-Changelog = "https://github.com/heetdalsania/restore-drill/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/heetdalsania/backup-restore-tester"
+Issues = "https://github.com/heetdalsania/backup-restore-tester/issues"
+Documentation = "https://github.com/heetdalsania/backup-restore-tester/tree/main/docs"
+Changelog = "https://github.com/heetdalsania/backup-restore-tester/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.14"]
@@ -38,7 +38,7 @@ requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
-path = "src/restoredrill/__init__.py"
+path = "src/backup_restore_tester/__init__.py"
 
 # PyPI shows the README away from the repository, so its relative links become full ones.
 [tool.hatch.metadata.hooks.fancy-pypi-readme]
@@ -47,14 +47,14 @@ fragments = [{ path = "README.md" }]
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '(\]\(|src=")(docs/assets/)'
-replacement = '\1https://raw.githubusercontent.com/heetdalsania/restore-drill/main/\2'
+replacement = '\1https://raw.githubusercontent.com/heetdalsania/backup-restore-tester/main/\2'
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '(\]\(|href=")((?:docs/|examples/|[A-Z]+\.md|LICENSE))'
-replacement = '\1https://github.com/heetdalsania/restore-drill/blob/main/\2'
+replacement = '\1https://github.com/heetdalsania/backup-restore-tester/blob/main/\2'
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/restoredrill"]
+packages = ["src/backup_restore_tester"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -69,7 +69,7 @@ def check_min_bytes(c: Check, root: Path) -> tuple[bool, str]:
 
 
 def check_manifest(c: Check, root: Path) -> tuple[bool, str]:
-    """Compare files against a manifest written by `restore-drill manifest` at backup time.
+    """Compare files against a manifest written by `backup-restore-tester manifest` at backup time.
 
     The manifest is JSON: {"files": {"relative/path": "sha256hex", ...}}. `sample` limits how
     many entries are hashed (deterministic: sorted, evenly spaced) for large trees.

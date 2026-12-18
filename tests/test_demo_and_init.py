@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from restoredrill.cli import main
-from restoredrill.config import load
-from restoredrill.report import html_report
+from backup_restore_tester.cli import main
+from backup_restore_tester.config import load
+from backup_restore_tester.report import html_report
 
 ROOT = Path(__file__).parent.parent
 
@@ -19,7 +19,7 @@ def test_demo_passes_one_backup_and_fails_two(tmp_path, capsys, monkeypatch):
 
 
 def test_init_writes_a_valid_file_and_never_overwrites(tmp_path, capsys):
-    cfg = tmp_path / "drills.toml"
+    cfg = tmp_path / "backups.toml"
     assert main(["init", str(cfg)]) == 0
     assert len(load(cfg)) == 4
     cfg.write_text("mine")
@@ -29,12 +29,12 @@ def test_init_writes_a_valid_file_and_never_overwrites(tmp_path, capsys):
 
 
 def test_packaged_example_matches_the_one_in_the_repository():
-    assert (ROOT / "src/restoredrill/example.toml").read_text() == (ROOT / "examples/drills.toml").read_text()
+    assert (ROOT / "src/backup_restore_tester/example.toml").read_text() == (ROOT / "examples/backups.toml").read_text()
 
 
 def test_report_headline():
-    row = {"drill": "a", "last_run": "2026-01-02T03:04:05+00:00", "last_ok": True, "last_error": None,
+    row = {"backup": "a", "last_run": "2026-01-02T03:04:05+00:00", "last_ok": True, "last_error": None,
            "last_proven": "2026-01-02T03:04:05+00:00", "proven_age_hours": 3.0, "failing_streak": 0}
     assert "Every backup passed its last restore" in html_report([row], [])
     new = {**row, "last_ok": None, "last_proven": None, "proven_age_hours": None}
-    assert "1 of 2 backups has never been drilled" in html_report([row, new], [])
+    assert "1 of 2 backups has never been tested" in html_report([row, new], [])

@@ -19,6 +19,6 @@ body:
   - type: input
     id: context
     attributes:
-      label: "Version (`restore-drill --version`), operating system, and backup program and version"
+      label: "Version (`backup-restore-tester --version`), operating system, and backup program and version"
     validations:
       required: true

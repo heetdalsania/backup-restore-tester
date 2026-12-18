@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-18)
 
 First release.
 
@@ -11,5 +11,5 @@ First release.
 - Measures how long each restore takes.
 - Optional Docker sandbox for command checks, with networking off.
 - Local history, status, HTML report, Prometheus metrics, and hooks for failure and success.
-- `demo` drills three made-up backups with no setup, and `init` writes a commented drill file.
-- The HTML status page shows 30 runs of history per drill, in light and dark.
+- `demo` tests three made-up backups with no setup, and `init` writes a commented config file.
+- The HTML status page shows 30 runs of history per backup, in light and dark.

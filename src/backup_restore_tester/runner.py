@@ -1,4 +1,4 @@
-"""Run a drill: restore into a throwaway sandbox, check freshness, run checks, record, clean up."""
+"""Run one restore test: restore into a throwaway sandbox, check freshness, run checks, record, clean up."""
 
 from __future__ import annotations
 
@@ -18,13 +18,13 @@ from pathlib import Path
 
 from . import backends
 from .checks import CheckResult, run_check
-from .config import Check, Drill
+from .config import Backup, Check
 from .proc import run_group
 
 
 @dataclass
-class DrillResult:
-    drill: str
+class RunResult:
+    backup: str
     ok: bool
     started: str
     seconds: float
@@ -56,17 +56,17 @@ def _tree_size(root: Path) -> tuple[int, int]:
     return n, size
 
 
-def _docker_check(drill: Drill, c: Check, root: Path) -> CheckResult:
+def _docker_check(backup: Backup, c: Check, root: Path) -> CheckResult:
     """Run a command check inside a container with the restored tree mounted read-write at /restore."""
     start = time.monotonic()
-    binary = drill.opt("docker_binary", "docker")
-    container = f"restore-drill-{uuid.uuid4().hex[:12]}"
-    user = drill.opt("docker_user")
+    binary = backup.opt("docker_binary", "docker")
+    container = f"backup-restore-tester-{uuid.uuid4().hex[:12]}"
+    user = backup.opt("docker_user")
     cmd = [
-        binary, "run", "--rm", "--name", container, "--network", drill.opt("docker_network", "none"),
+        binary, "run", "--rm", "--name", container, "--network", backup.opt("docker_network", "none"),
         *(["--user", str(user)] if user else []),
         "-v", f"{root}:/restore", "-w", "/restore", "-e", "RESTORE_ROOT=/restore",
-        drill.docker_image, "/bin/sh", "-c", c.options["run"],
+        backup.docker_image, "/bin/sh", "-c", c.options["run"],
     ]
     timeout = int(c.options.get("timeout", 600))
     try:
@@ -96,7 +96,7 @@ def _quiet(cmd: list[str]) -> None:
         pass
 
 
-def _remove_sandbox(drill: Drill, sandbox: Path) -> str | None:
+def _remove_sandbox(backup: Backup, sandbox: Path) -> str | None:
     """Delete the sandbox. Returns a warning if restored data is still on disk afterwards."""
 
     def unlock(func, path, _exc):
@@ -120,41 +120,41 @@ def _remove_sandbox(drill: Drill, sandbox: Path) -> str | None:
             shutil.rmtree(sandbox, onerror=unlock)
         if not sandbox.exists():
             return None
-        if drill.sandbox == "docker":
+        if backup.sandbox == "docker":
             # Files a container wrote as root can only be deleted as root, so let a container do it.
-            _quiet([drill.opt("docker_binary", "docker"), "run", "--rm", "--network", "none", "--user", "0",
-                    "--entrypoint", "/bin/sh", "-v", f"{sandbox}:/sandbox", drill.docker_image,
+            _quiet([backup.opt("docker_binary", "docker"), "run", "--rm", "--network", "none", "--user", "0",
+                    "--entrypoint", "/bin/sh", "-v", f"{sandbox}:/sandbox", backup.docker_image,
                     "-c", "rm -rf /sandbox/restore"])
     return f"could not delete the sandbox; restored data is still at {sandbox}"
 
 
-def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
+def run_test(backup: Backup, now: datetime | None = None) -> RunResult:
     now = now or datetime.now(timezone.utc)
     t0 = time.monotonic()
-    result = DrillResult(drill=drill.name, ok=False, started=now.isoformat(timespec="seconds"), seconds=0.0)
+    result = RunResult(backup=backup.name, ok=False, started=now.isoformat(timespec="seconds"), seconds=0.0)
 
     try:
-        if drill.sandbox_root:
-            Path(drill.sandbox_root).mkdir(parents=True, exist_ok=True)
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", drill.name)
-        sandbox = Path(tempfile.mkdtemp(prefix=f"restore-drill-{safe_name}-", dir=drill.sandbox_root))
+        if backup.sandbox_root:
+            Path(backup.sandbox_root).mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", backup.name)
+        sandbox = Path(tempfile.mkdtemp(prefix=f"backup-restore-tester-{safe_name}-", dir=backup.sandbox_root))
         target = sandbox / "restore"
         target.mkdir()
     except OSError as e:
         result.error = f"could not create the sandbox: {e}"
-        if drill.on_failure:
-            _notify(drill.on_failure, result)
+        if backup.on_failure:
+            _notify(backup.on_failure, result)
         return result
     result.sandbox = str(sandbox)
     try:
         try:
             restoring = time.monotonic()
-            restored = backends.restore(drill, target)
+            restored = backends.restore(backup, target)
             result.restore_seconds = round(time.monotonic() - restoring, 1)
         except backends.RestoreError as e:
             result.error = f"restore failed: {e}"
             return result
-        except Exception as e:  # an unexpected failure is still a failed drill, never a crash
+        except Exception as e:  # an unexpected failure is still a failed test, never a crash
             result.error = f"restore failed: {type(e).__name__}: {e}"
             return result
         snap = restored.snapshot
@@ -164,11 +164,11 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
             result.snapshot_age_hours = round((now - snap.time).total_seconds() / 3600, 2)
         result.restored_files, result.restored_bytes = _tree_size(restored.root)
 
-        if result.restored_files == 0 and not drill.opt("allow_empty", False):
+        if result.restored_files == 0 and not backup.opt("allow_empty", False):
             result.error = "restore produced no files"
             return result
 
-        if drill.max_age_hours is not None:
+        if backup.max_age_hours is not None:
             if result.snapshot_age_hours is None:
                 result.checks.append(CheckResult("freshness", False, "snapshot time unknown, cannot check max_age_hours"))
             else:
@@ -176,38 +176,38 @@ def run_drill(drill: Drill, now: datetime | None = None) -> DrillResult:
                 if age < -1:  # a clock or time-zone fault would otherwise hide a stale backup
                     fresh, detail = False, f"snapshot time is {-age:.1f} h in the future"
                 else:
-                    fresh = age <= drill.max_age_hours
-                    detail = f"newest snapshot is {age:.1f} h old (limit {drill.max_age_hours:g} h)"
+                    fresh = age <= backup.max_age_hours
+                    detail = f"newest snapshot is {age:.1f} h old (limit {backup.max_age_hours:g} h)"
                 result.checks.append(CheckResult("freshness", fresh, detail))
 
-        for c in drill.checks:
-            if drill.sandbox == "docker" and c.type == "command":
-                result.checks.append(_docker_check(drill, c, restored.root))
+        for c in backup.checks:
+            if backup.sandbox == "docker" and c.type == "command":
+                result.checks.append(_docker_check(backup, c, restored.root))
             else:
-                result.checks.append(run_check(c, restored.root, drill.opt("docker_binary", "docker")))
+                result.checks.append(run_check(c, restored.root, backup.opt("docker_binary", "docker")))
 
         result.ok = all(c.ok for c in result.checks)
         return result
     finally:
         result.seconds = round(time.monotonic() - t0, 3)
-        if drill.keep_sandbox or (not result.ok and drill.opt("keep_on_failure", False)):
+        if backup.keep_sandbox or (not result.ok and backup.opt("keep_on_failure", False)):
             pass
         else:
-            result.cleanup_error = _remove_sandbox(drill, sandbox)
+            result.cleanup_error = _remove_sandbox(backup, sandbox)
             result.sandbox = str(sandbox) if result.cleanup_error else None
-        hook = drill.on_success if result.ok else drill.on_failure
+        hook = backup.on_success if result.ok else backup.on_failure
         if hook:
             _notify(hook, result)
 
 
-def _notify(command: str, result: DrillResult) -> None:
+def _notify(command: str, result: RunResult) -> None:
     """Run the on_failure or on_success hook with the result as JSON on stdin and summary vars in the env."""
     summary = result.error or "; ".join(f"{c.name}: {c.detail}" for c in result.checks if not c.ok)
     env = {
         **os.environ,
-        "DRILL_NAME": result.drill,
-        "DRILL_SUMMARY": summary[:500],
-        "DRILL_SNAPSHOT": result.snapshot_id or "",
+        "BACKUP_NAME": result.backup,
+        "BACKUP_SUMMARY": summary[:500],
+        "BACKUP_SNAPSHOT": result.snapshot_id or "",
     }
     try:
         run_group(["/bin/sh", "-c", command], input=json.dumps(result.to_dict()), env=env, timeout=120)

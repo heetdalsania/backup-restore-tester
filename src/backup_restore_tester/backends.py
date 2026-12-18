@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import Drill
+from .config import Backup
 from .proc import run_group
 
 
@@ -68,8 +68,8 @@ def parse_time(value: str, *, naive_is_local: bool = False) -> datetime:
 class Space:
     """Keeps a restore from filling the disk it lands on."""
 
-    def __init__(self, drill: Drill, target: Path):
-        self.target, self.floor = target, drill.min_free_gb * 1e9
+    def __init__(self, backup: Backup, target: Path):
+        self.target, self.floor = target, backup.min_free_gb * 1e9
 
     def check(self, need: int = 0) -> None:
         free = shutil.disk_usage(self.target).free
@@ -101,20 +101,20 @@ def _newest(paths: list[Path]) -> Path:
 # --- file-based sources -------------------------------------------------------------------
 
 
-def restore_dir(drill: Drill, target: Path) -> RestoreResult:
-    src = Path(drill.opt("path"))
+def restore_dir(backup: Backup, target: Path) -> RestoreResult:
+    src = Path(backup.opt("path"))
     if not src.is_dir():
         raise RestoreError(f"directory not found: {src}")
-    if drill.opt("latest_child", False):
+    if backup.opt("latest_child", False):
         children = [c for c in src.iterdir() if c.is_dir() and not c.name.startswith(".")]
         src = _newest(children)
-    Space(drill, target).check(sum(f.lstat().st_size for f in src.rglob("*") if f.is_file()))
+    Space(backup, target).check(sum(f.lstat().st_size for f in src.rglob("*") if f.is_file()))
     shutil.copytree(src, target, dirs_exist_ok=True, symlinks=True)
     return RestoreResult(Snapshot(id=src.name, time=_mtime(src), description=str(src)), target)
 
 
-def _pick_archive(drill: Drill) -> Path:
-    pattern = drill.opt("path")
+def _pick_archive(backup: Backup) -> Path:
+    pattern = backup.opt("path")
     if Path(pattern).is_file():  # an exact name wins, even one containing [ or ?
         return Path(pattern)
     matches = [Path(p) for p in glob.glob(pattern)]
@@ -138,9 +138,9 @@ def _tar_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
         return tarfile.tar_filter(member, dest)
 
 
-def restore_tar(drill: Drill, target: Path) -> RestoreResult:
-    archive = _pick_archive(drill)
-    space = Space(drill, target)
+def restore_tar(backup: Backup, target: Path) -> RestoreResult:
+    archive = _pick_archive(backup)
+    space = Space(backup, target)
 
     def checked(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
         space.check(member.size)  # a compressed archive does not say how large it is until it is read
@@ -155,8 +155,8 @@ def restore_tar(drill: Drill, target: Path) -> RestoreResult:
     return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
 
 
-def restore_zip(drill: Drill, target: Path) -> RestoreResult:
-    archive = _pick_archive(drill)
+def restore_zip(backup: Backup, target: Path) -> RestoreResult:
+    archive = _pick_archive(backup)
     try:
         with zipfile.ZipFile(archive) as zf:
             bad = zf.testzip()
@@ -167,7 +167,7 @@ def restore_zip(drill: Drill, target: Path) -> RestoreResult:
                 dest = (target / member).resolve()
                 if not dest.is_relative_to(root):
                     raise RestoreError(f"unsafe path in {archive.name}: {member}")
-            Space(drill, target).check(sum(i.file_size for i in zf.infolist()))
+            Space(backup, target).check(sum(i.file_size for i in zf.infolist()))
             zf.extractall(target)
             for info in zf.infolist():  # zipfile does not restore times, and newest_file depends on them
                 try:
@@ -180,11 +180,11 @@ def restore_zip(drill: Drill, target: Path) -> RestoreResult:
     return RestoreResult(Snapshot(id=archive.name, time=_mtime(archive), description=str(archive)), target)
 
 
-def restore_sqlite(drill: Drill, target: Path) -> RestoreResult:
-    db = _pick_archive(drill)
+def restore_sqlite(backup: Backup, target: Path) -> RestoreResult:
+    db = _pick_archive(backup)
     dest = target / db.name
     target.mkdir(parents=True, exist_ok=True)
-    Space(drill, target).check(db.stat().st_size)
+    Space(backup, target).check(db.stat().st_size)
     # Use SQLite's backup API so a database captured mid-write is copied consistently.
     try:
         src = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
@@ -213,87 +213,87 @@ def _choose(snapshots: list[Snapshot], wanted: str) -> Snapshot:
     raise RestoreError(f"snapshot {wanted!r} not found")
 
 
-def restore_restic(drill: Drill, target: Path) -> RestoreResult:
-    binary = drill.opt("binary", "restic")
-    # Restic writes a lock file to the repository even for reading. Without it a drill never writes there, works on a
+def restore_restic(backup: Backup, target: Path) -> RestoreResult:
+    binary = backup.opt("binary", "restic")
+    # Restic writes a lock file to the repository even for reading. Without it a test never writes there, works on a
     # read-only repository and cannot leave a stale lock that blocks the next prune.
-    base = [binary, "--no-lock", "-r", drill.opt("repo")]
-    if drill.opt("password_file"):
-        base += ["--password-file", drill.opt("password_file")]
+    base = [binary, "--no-lock", "-r", backup.opt("repo")]
+    if backup.opt("password_file"):
+        base += ["--password-file", backup.opt("password_file")]
     listing = base + ["snapshots", "--json"]
-    for host in _as_list(drill.opt("host")):
+    for host in _as_list(backup.opt("host")):
         listing += ["--host", host]
-    for tag in _as_list(drill.opt("tag")):
+    for tag in _as_list(backup.opt("tag")):
         listing += ["--tag", tag]
-    raw = json.loads(run(listing, timeout=drill.timeout_seconds) or "[]")
+    raw = json.loads(run(listing, timeout=backup.timeout_seconds) or "[]")
     snaps = [
         Snapshot(id=s.get("id") or s.get("short_id"), time=parse_time(s["time"]), description=", ".join(s.get("paths", [])))
         for s in raw
     ]
-    snap = _choose(snaps, drill.opt("snapshot", "latest"))
+    snap = _choose(snaps, backup.opt("snapshot", "latest"))
     cmd = base + ["restore", snap.id, "--target", str(target)]
-    for inc in _as_list(drill.opt("include")):
+    for inc in _as_list(backup.opt("include")):
         cmd += ["--include", inc]
-    run(cmd, timeout=drill.timeout_seconds, space=Space(drill, target))
+    run(cmd, timeout=backup.timeout_seconds, space=Space(backup, target))
     return RestoreResult(snap, target)
 
 
-def restore_borg(drill: Drill, target: Path) -> RestoreResult:
-    binary = drill.opt("binary", "borg")
+def restore_borg(backup: Backup, target: Path) -> RestoreResult:
+    binary = backup.opt("binary", "borg")
     env = {}
-    if drill.opt("passphrase_file"):
-        env["BORG_PASSCOMMAND"] = f"cat {_shell_quote(drill.opt('passphrase_file'))}"
-    repo = drill.opt("repo")
-    raw = json.loads(run([binary, "list", "--json", repo], timeout=drill.timeout_seconds, env=env))
+    if backup.opt("passphrase_file"):
+        env["BORG_PASSCOMMAND"] = f"cat {_shell_quote(backup.opt('passphrase_file'))}"
+    repo = backup.opt("repo")
+    raw = json.loads(run([binary, "list", "--json", repo], timeout=backup.timeout_seconds, env=env))
     snaps = [
         Snapshot(id=a["name"], description=a.get("id", ""),
                  # borg 1.x prints local time without an offset
                  time=parse_time(a.get("time") or a.get("start"), naive_is_local=True))
         for a in raw.get("archives", [])
     ]
-    snap = _choose(snaps, drill.opt("snapshot", "latest"))
+    snap = _choose(snaps, backup.opt("snapshot", "latest"))
     target.mkdir(parents=True, exist_ok=True)
-    cmd = [binary, "extract", f"{repo}::{snap.id}"] + _as_list(drill.opt("include"))
-    run(cmd, timeout=drill.timeout_seconds, env=env, cwd=target, space=Space(drill, target))
+    cmd = [binary, "extract", f"{repo}::{snap.id}"] + _as_list(backup.opt("include"))
+    run(cmd, timeout=backup.timeout_seconds, env=env, cwd=target, space=Space(backup, target))
     return RestoreResult(snap, target)
 
 
-def restore_kopia(drill: Drill, target: Path) -> RestoreResult:
-    binary = drill.opt("binary", "kopia")
+def restore_kopia(backup: Backup, target: Path) -> RestoreResult:
+    binary = backup.opt("binary", "kopia")
     common = []
-    if drill.opt("config_file"):
-        common += ["--config-file", drill.opt("config_file")]
+    if backup.opt("config_file"):
+        common += ["--config-file", backup.opt("config_file")]
     env = {}
-    if drill.opt("password_file"):
-        env["KOPIA_PASSWORD"] = Path(drill.opt("password_file")).read_text(encoding="utf-8").strip()
+    if backup.opt("password_file"):
+        env["KOPIA_PASSWORD"] = Path(backup.opt("password_file")).read_text(encoding="utf-8").strip()
     listing = [binary, "snapshot", "list", "--json"] + common
-    if drill.opt("snapshot_source"):
-        listing.append(drill.opt("snapshot_source"))
-    raw = json.loads(run(listing, timeout=drill.timeout_seconds, env=env) or "[]")
+    if backup.opt("snapshot_source"):
+        listing.append(backup.opt("snapshot_source"))
+    raw = json.loads(run(listing, timeout=backup.timeout_seconds, env=env) or "[]")
     snaps = [
         Snapshot(id=s["id"], time=parse_time(s["startTime"]), description=s.get("source", {}).get("path", ""))
         for s in raw
     ]
-    snap = _choose(snaps, drill.opt("snapshot", "latest"))
-    run([binary, "snapshot", "restore", snap.id, str(target)] + common, timeout=drill.timeout_seconds, env=env, space=Space(drill, target))
+    snap = _choose(snaps, backup.opt("snapshot", "latest"))
+    run([binary, "snapshot", "restore", snap.id, str(target)] + common, timeout=backup.timeout_seconds, env=env, space=Space(backup, target))
     return RestoreResult(snap, target)
 
 
-def restore_command(drill: Drill, target: Path) -> RestoreResult:
+def restore_command(backup: Backup, target: Path) -> RestoreResult:
     """Anything else: a shell command that restores into {target}.
 
     Optional `snapshot_time_command` prints the snapshot's ISO-8601 time, which enables the
     freshness check.
     """
     target.mkdir(parents=True, exist_ok=True)
-    cmd = drill.opt("restore_command").replace("{target}", _shell_quote(str(target)))
-    run(["/bin/sh", "-c", cmd], timeout=drill.timeout_seconds, space=Space(drill, target))
+    cmd = backup.opt("restore_command").replace("{target}", _shell_quote(str(target)))
+    run(["/bin/sh", "-c", cmd], timeout=backup.timeout_seconds, space=Space(backup, target))
     when = None
-    if drill.opt("snapshot_time_command"):
-        out = run(["/bin/sh", "-c", drill.opt("snapshot_time_command")], timeout=120).strip()
+    if backup.opt("snapshot_time_command"):
+        out = run(["/bin/sh", "-c", backup.opt("snapshot_time_command")], timeout=120).strip()
         if out:
             when = parse_time(out.splitlines()[-1])
-    return RestoreResult(Snapshot(id="command", time=when, description=drill.opt("restore_command")), target)
+    return RestoreResult(Snapshot(id="command", time=when, description=backup.opt("restore_command")), target)
 
 
 BACKENDS = {
@@ -308,10 +308,10 @@ BACKENDS = {
 }
 
 
-def restore(drill: Drill, target: Path) -> RestoreResult:
+def restore(backup: Backup, target: Path) -> RestoreResult:
     target.mkdir(parents=True, exist_ok=True)
-    Space(drill, target).check()
-    return BACKENDS[drill.source](drill, target)
+    Space(backup, target).check()
+    return BACKENDS[backup.source](backup, target)
 
 
 def _as_list(v) -> list[str]:

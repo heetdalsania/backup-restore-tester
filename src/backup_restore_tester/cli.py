@@ -1,14 +1,14 @@
-"""restore-drill command line.
+"""backup-restore-tester command line.
 
-  restore-drill demo [-o report.html]              try it on three made-up backups, two of them broken
-  restore-drill init [FILE]                        write a commented drill file to edit
-  restore-drill run [-c drills.toml] [DRILL ...]    restore and check; exit 1 if any drill fails
-  restore-drill status [-c drills.toml]            last run and last proven restore per drill
-  restore-drill history [-c drills.toml] [DRILL]   recent runs
-  restore-drill report [-c drills.toml] -o FILE    static HTML status page
-  restore-drill metrics [-c drills.toml] [-o FILE] Prometheus textfile metrics
-  restore-drill manifest DIR -o manifest.json      hash a source tree for later comparison
-  restore-drill validate [-c drills.toml]          parse the config and report problems
+  backup-restore-tester demo [-o report.html]              try it on three made-up backups, two of them broken
+  backup-restore-tester init [FILE]                        write a commented config file to edit
+  backup-restore-tester run [-c backups.toml] [BACKUP ...]    restore and check; exit 1 if any backup fails
+  backup-restore-tester status [-c backups.toml]            last run and last proven restore per backup
+  backup-restore-tester history [-c backups.toml] [BACKUP]   recent runs
+  backup-restore-tester report [-c backups.toml] -o FILE    static HTML status page
+  backup-restore-tester metrics [-c backups.toml] [-o FILE] Prometheus textfile metrics
+  backup-restore-tester manifest DIR -o manifest.json      hash a source tree for later comparison
+  backup-restore-tester validate [-c backups.toml]          parse the config and report problems
 """
 
 from __future__ import annotations
@@ -28,14 +28,14 @@ from .checks import build_manifest
 from .config import ConfigError, load
 from .history import History, format_result, format_status, prometheus
 from .report import STRIP, html_report
-from .runner import run_drill
+from .runner import run_test
 
-DEFAULT_CONFIG = "drills.toml"
+DEFAULT_CONFIG = "backups.toml"
 
 
 def default_db() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return Path(base) / "restore-drill" / "history.db"
+    return Path(base) / "backup-restore-tester" / "history.db"
 
 
 def _write(path: str, text: str) -> None:
@@ -46,27 +46,27 @@ def _write(path: str, text: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="restore-drill", description="Prove your backups restore.")
-    ap.add_argument("--version", action="version", version=f"restore-drill {__version__}")
-    ap.add_argument("-c", "--config", default=DEFAULT_CONFIG, help="drill file (default: drills.toml)")
-    ap.add_argument("--db", default=None, help="history database (default: ~/.local/state/restore-drill/history.db)")
+    ap = argparse.ArgumentParser(prog="backup-restore-tester", description="Prove your backups restore.")
+    ap.add_argument("--version", action="version", version=f"backup-restore-tester {__version__}")
+    ap.add_argument("-c", "--config", default=DEFAULT_CONFIG, help="config file (default: backups.toml)")
+    ap.add_argument("--db", default=None, help="history database (default: ~/.local/state/backup-restore-tester/history.db)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_demo = sub.add_parser("demo", help="try it on three made-up backups, two of them broken")
     p_demo.add_argument("-o", "--output", help="also write the HTML status page here")
 
-    p_init = sub.add_parser("init", help="write a commented drill file to edit")
+    p_init = sub.add_parser("init", help="write a commented config file to edit")
     p_init.add_argument("path", nargs="?", default=DEFAULT_CONFIG)
 
-    p_run = sub.add_parser("run", help="run drills")
-    p_run.add_argument("drills", nargs="*")
+    p_run = sub.add_parser("run", help="restore and check backups")
+    p_run.add_argument("backups", nargs="*")
     p_run.add_argument("--json", action="store_true", help="print results as JSON")
     p_run.add_argument("--no-record", action="store_true", help="do not write to the history database")
 
-    p_stat = sub.add_parser("status", help="last run and last proven restore per drill")
+    p_stat = sub.add_parser("status", help="last run and last proven restore per backup")
     p_stat.add_argument("--json", action="store_true", help="print as JSON")
     p_hist = sub.add_parser("history", help="recent runs")
-    p_hist.add_argument("drill", nargs="?")
+    p_hist.add_argument("backup", nargs="?")
     p_hist.add_argument("-n", type=int, default=20)
 
     p_rep = sub.add_parser("report", help="write a static HTML status page")
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     p_man.add_argument("dir")
     p_man.add_argument("-o", "--output", required=True)
 
-    sub.add_parser("validate", help="check the drill file")
+    sub.add_parser("validate", help="check the config file")
 
     for p in sub.choices.values():  # accept -c and --db on either side of the command
         p.add_argument("-c", "--config", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as e:
             print(f"cannot write {args.path}: {e}", file=sys.stderr)
             return 2
-        print(f"wrote {args.path}. Edit the paths, delete the drills you don't need, then run `restore-drill validate`.")
+        print(f"wrote {args.path}. Edit the paths, delete the backups you don't need, then run `backup-restore-tester validate`.")
         return 0
 
     if args.cmd == "manifest":
@@ -117,13 +117,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        drills = load(args.config)
+        backups = load(args.config)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return 2
 
     if args.cmd == "validate":
-        for d in drills:
+        for d in backups:
             print(f"ok  {d.name}: {d.source}, {len(d.checks)} check(s), sandbox={d.sandbox}"
                   + (f", max_age={d.max_age_hours:g}h" if d.max_age_hours is not None else ""))
             if not d.checks and d.max_age_hours is None:
@@ -135,17 +135,17 @@ def main(argv: list[str] | None = None) -> int:
     except (sqlite3.Error, OSError) as e:
         print(f"cannot open the history database {args.db or default_db()}: {e}", file=sys.stderr)
         return 2
-    names = [d.name for d in drills]
+    names = [d.name for d in backups]
     try:
         if args.cmd == "run":
-            unknown = set(args.drills) - set(names)
+            unknown = set(args.backups) - set(names)
             if unknown:
-                print(f"unknown drill(s): {', '.join(sorted(unknown))}", file=sys.stderr)
+                print(f"unknown backup(s): {', '.join(sorted(unknown))}", file=sys.stderr)
                 return 2
-            selected = [d for d in drills if not args.drills or d.name in args.drills]
+            selected = [d for d in backups if not args.backups or d.name in args.backups]
             results = []
             for d in selected:
-                r = run_drill(d)
+                r = run_test(d)
                 if not args.no_record:
                     db.record(r)
                 results.append(r)
@@ -159,10 +159,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(rows, indent=2) if args.json else format_status(rows))
             return 0
         if args.cmd == "history":
-            for run in db.runs(args.drill, args.n):
+            for run in db.runs(args.backup, args.n):
                 bad = [c for c in run["checks"] if not c["ok"]]
                 why = run.get("error") or (f"{bad[0]['name']}: {bad[0]['detail']}" if bad else "")
-                print(f"{run['started']}  {run['drill']:<20} {'pass' if run['ok'] else 'FAIL'}  {why}")
+                print(f"{run['started']}  {run['backup']:<20} {'pass' if run['ok'] else 'FAIL'}  {why}")
             return 0
         if args.cmd == "report":
             recent = sorted((r for n in names for r in db.runs(n, STRIP)), key=lambda r: r["started"], reverse=True)

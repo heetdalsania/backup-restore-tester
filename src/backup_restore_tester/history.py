@@ -1,4 +1,4 @@
-"""Drill history in a local SQLite file, plus the text and metrics built from it."""
+"""Restore test history in a local SQLite file, plus the text and metrics built from it."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .runner import DrillResult
+from .runner import RunResult
 from .term import paint
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
-    drill TEXT NOT NULL,
+    backup TEXT NOT NULL,
     started TEXT NOT NULL,
     ok INTEGER NOT NULL,
     seconds REAL,
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS runs (
     error TEXT,
     result_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS runs_drill ON runs(drill, started);
+CREATE INDEX IF NOT EXISTS runs_backup ON runs(backup, started);
 """
 
 
@@ -36,42 +36,42 @@ class History:
     def close(self) -> None:
         self.con.close()
 
-    def record(self, r: DrillResult) -> None:
+    def record(self, r: RunResult) -> None:
         with self.con:
             self.con.execute(
-                "INSERT INTO runs (drill, started, ok, seconds, snapshot_id, snapshot_time, error, result_json)"
+                "INSERT INTO runs (backup, started, ok, seconds, snapshot_id, snapshot_time, error, result_json)"
                 " VALUES (?,?,?,?,?,?,?,?)",
-                (r.drill, r.started, int(r.ok), r.seconds, r.snapshot_id, r.snapshot_time, r.error, json.dumps(r.to_dict())),
+                (r.backup, r.started, int(r.ok), r.seconds, r.snapshot_id, r.snapshot_time, r.error, json.dumps(r.to_dict())),
             )
 
-    def runs(self, drill: str | None = None, limit: int = 50) -> list[dict]:
+    def runs(self, backup: str | None = None, limit: int = 50) -> list[dict]:
         q = "SELECT result_json FROM runs"
         args: tuple = ()
-        if drill:
-            q += " WHERE drill = ?"
-            args = (drill,)
+        if backup:
+            q += " WHERE backup = ?"
+            args = (backup,)
         q += " ORDER BY started DESC, id DESC LIMIT ?"
         return [json.loads(row[0]) for row in self.con.execute(q, args + (limit,))]
 
-    def status(self, drills: list[str], now: datetime | None = None) -> list[dict]:
-        """Per drill: the last run, and the last *proven* restore (latest passing run)."""
+    def status(self, backups: list[str], now: datetime | None = None) -> list[dict]:
+        """Per backup: the last run, and the last *proven* restore (latest passing run)."""
         now = now or datetime.now(timezone.utc)
         out = []
-        for name in drills:
+        for name in backups:
             last = self.con.execute(
-                "SELECT started, ok, error, snapshot_id FROM runs WHERE drill=? ORDER BY started DESC, id DESC LIMIT 1", (name,)
+                "SELECT started, ok, error, snapshot_id FROM runs WHERE backup=? ORDER BY started DESC, id DESC LIMIT 1", (name,)
             ).fetchone()
             good = self.con.execute(
-                "SELECT started, snapshot_id, result_json FROM runs WHERE drill=? AND ok=1 ORDER BY started DESC, id DESC LIMIT 1",
+                "SELECT started, snapshot_id, result_json FROM runs WHERE backup=? AND ok=1 ORDER BY started DESC, id DESC LIMIT 1",
                 (name,),
             ).fetchone()
             streak = 0
-            for (ok,) in self.con.execute("SELECT ok FROM runs WHERE drill=? ORDER BY started DESC, id DESC", (name,)):
+            for (ok,) in self.con.execute("SELECT ok FROM runs WHERE backup=? ORDER BY started DESC, id DESC", (name,)):
                 if ok:
                     break
                 streak += 1
             row = {
-                "drill": name,
+                "backup": name,
                 "last_run": last[0] if last else None,
                 "last_ok": bool(last[1]) if last else None,
                 "last_error": last[2] if last else None,
@@ -87,9 +87,9 @@ class History:
         return out
 
 
-def format_result(r: DrillResult, colour: bool = False) -> str:
+def format_result(r: RunResult, colour: bool = False) -> str:
     mark = paint("[PASS]", "green", colour) if r.ok else paint("[FAIL]", "red", colour)
-    lines = [f"{mark} {r.drill}  ({r.seconds:.1f}s)"]
+    lines = [f"{mark} {r.backup}  ({r.seconds:.1f}s)"]
     if r.snapshot_id:
         age = f", {r.snapshot_age_hours:.1f} h old" if r.snapshot_age_hours is not None else ""
         lines.append(f"  snapshot {_short(r.snapshot_id)}{age}: restored {r.restored_files} files, {_human(r.restored_bytes)}"
@@ -108,12 +108,12 @@ def format_result(r: DrillResult, colour: bool = False) -> str:
 
 def format_status(rows: list[dict]) -> str:
     if not rows:
-        return "no drills configured"
-    out = [f"{'DRILL':<20} {'LAST RUN':<26} {'RESULT':<7} {'LAST PROVEN RESTORE':<26} AGE"]
+        return "no backups configured"
+    out = [f"{'BACKUP':<20} {'LAST RUN':<26} {'RESULT':<7} {'LAST PROVEN RESTORE':<26} AGE"]
     for r in rows:
         result = "-" if r["last_ok"] is None else ("pass" if r["last_ok"] else f"FAIL×{r['failing_streak']}")
         age = "never" if r["proven_age_hours"] is None else f"{r['proven_age_hours']:.0f} h"
-        out.append(f"{r['drill']:<20} {r['last_run'] or 'never':<26} {result:<7} {r['last_proven'] or 'never':<26} {age}")
+        out.append(f"{r['backup']:<20} {r['last_run'] or 'never':<26} {result:<7} {r['last_proven'] or 'never':<26} {age}")
     return "\n".join(out)
 
 
@@ -124,34 +124,34 @@ def _label(v: str) -> str:
 def prometheus(rows: list[dict]) -> str:
     """Metrics in node_exporter textfile-collector format."""
     out = [
-        "# HELP restore_drill_last_success_timestamp_seconds Unix time of the last drill that passed.",
-        "# TYPE restore_drill_last_success_timestamp_seconds gauge",
+        "# HELP backup_restore_last_success_timestamp_seconds Unix time of the last restore test that passed.",
+        "# TYPE backup_restore_last_success_timestamp_seconds gauge",
     ]
     for r in rows:
         if r["last_proven"]:
             ts = datetime.fromisoformat(r["last_proven"]).timestamp()
-            out.append(f'restore_drill_last_success_timestamp_seconds{{drill="{_label(r["drill"])}"}} {ts:.0f}')
+            out.append(f'backup_restore_last_success_timestamp_seconds{{backup="{_label(r["backup"])}"}} {ts:.0f}')
     out += [
-        "# HELP restore_drill_last_run_ok 1 if the most recent drill passed, 0 if it failed.",
-        "# TYPE restore_drill_last_run_ok gauge",
+        "# HELP backup_restore_last_run_ok 1 if the most recent restore test passed, 0 if it failed.",
+        "# TYPE backup_restore_last_run_ok gauge",
     ]
     for r in rows:
         if r["last_ok"] is not None:
-            out.append(f'restore_drill_last_run_ok{{drill="{_label(r["drill"])}"}} {int(r["last_ok"])}')
+            out.append(f'backup_restore_last_run_ok{{backup="{_label(r["backup"])}"}} {int(r["last_ok"])}')
     out += [
-        "# HELP restore_drill_failing_streak Consecutive failed drills.",
-        "# TYPE restore_drill_failing_streak gauge",
+        "# HELP backup_restore_failing_streak Consecutive failed restore tests.",
+        "# TYPE backup_restore_failing_streak gauge",
     ]
     for r in rows:
-        out.append(f'restore_drill_failing_streak{{drill="{_label(r["drill"])}"}} {r["failing_streak"]}')
+        out.append(f'backup_restore_failing_streak{{backup="{_label(r["backup"])}"}} {r["failing_streak"]}')
     timed = [r for r in rows if r.get("restore_seconds") is not None]
     if timed:
         out += [
-            "# HELP restore_drill_restore_seconds How long the last proven restore took.",
-            "# TYPE restore_drill_restore_seconds gauge",
+            "# HELP backup_restore_duration_seconds How long the last proven restore took.",
+            "# TYPE backup_restore_duration_seconds gauge",
         ]
     for r in timed:
-        out.append(f'restore_drill_restore_seconds{{drill="{_label(r["drill"])}"}} {r["restore_seconds"]}')
+        out.append(f'backup_restore_duration_seconds{{backup="{_label(r["backup"])}"}} {r["restore_seconds"]}')
     return "\n".join(out) + "\n"
 
 

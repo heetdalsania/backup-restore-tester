@@ -9,9 +9,9 @@ import tarfile
 
 import pytest
 
-from restoredrill.checks import run_check
-from restoredrill.config import Check, ConfigError, parse
-from restoredrill.databases import _judge, build_script, default_image
+from backup_restore_tester.checks import run_check
+from backup_restore_tester.config import Check, ConfigError, parse
+from backup_restore_tester.databases import _judge, build_script, default_image
 
 PG = "postgres:16-alpine"
 MARIA = "mariadb:11"
@@ -24,16 +24,16 @@ def check(kind, root, path, **options):
 
 
 def test_configuration_is_validated(tmp_path):
-    def drill(**c):
-        return parse({"drill": {"a": {"source": "dir", "path": "/x", "checks": [c]}}}, tmp_path)
+    def backup(**c):
+        return parse({"backup": {"a": {"source": "dir", "path": "/x", "checks": [c]}}}, tmp_path)
 
-    drill(type="postgres", path="db.dump", min_rows={"public.orders": 5, "users": 1})
+    backup(type="postgres", path="db.dump", min_rows={"public.orders": 5, "users": 1})
     with pytest.raises(ConfigError, match="not a table name"):
-        drill(type="postgres", path="db.dump", min_rows={"orders; DROP TABLE x": 5})
+        backup(type="postgres", path="db.dump", min_rows={"orders; DROP TABLE x": 5})
     with pytest.raises(ConfigError, match="min_rows must look like"):
-        drill(type="mysql", path="db.sql", min_rows={"orders": "many"})
+        backup(type="mysql", path="db.sql", min_rows={"orders": "many"})
     with pytest.raises(ConfigError, match="did you mean 'min_rows'"):
-        drill(type="mysql", path="db.sql", minrows={"orders": 1})
+        backup(type="mysql", path="db.sql", minrows={"orders": 1})
 
 
 def test_image_follows_the_program_that_wrote_the_dump():
@@ -147,7 +147,7 @@ def test_a_pattern_picks_the_newest_dump(pg_dumps, tmp_path):
 def test_a_timed_out_check_leaves_no_container(pg_dumps):
     r = check("postgres", pg_dumps, "plain.sql", query="SELECT pg_sleep(60)", timeout=8)
     assert not r.ok and "timed out" in r.detail
-    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=restore-drill-"], capture_output=True, text=True).stdout
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=backup-restore-tester-"], capture_output=True, text=True).stdout
     assert left == ""
 
 

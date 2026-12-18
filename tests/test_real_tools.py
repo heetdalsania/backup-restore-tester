@@ -1,4 +1,4 @@
-"""The same drills against the real restic, borg and kopia programs, on throwaway local repositories.
+"""The same tests against the real restic, borg and kopia programs, on throwaway local repositories.
 
 Each test is skipped when the program is not installed. Nothing outside tmp_path is read or written:
 caches and config are redirected there too.
@@ -11,17 +11,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from test_drills import drill_from
+from test_backups import backup_from
 
-from restoredrill.runner import run_drill
+from backup_restore_tester.runner import run_test
 
 PASSWORD = "throwaway-test-only"
 CHECKS = """
-[[drill.a.checks]]
+[[backup.a.checks]]
 type = "min_files"
 path = "{data}/photos"
 count = 5
-[[drill.a.checks]]
+[[backup.a.checks]]
 type = "sqlite"
 path = "{data}/app.db"
 min_rows = {{ users = 12 }}
@@ -76,29 +76,29 @@ def restic_repo(tmp_path, source_tree):
     return repo
 
 
-def restic_drill(tmp_path, repo, src, extra="", pw="pw"):
-    (d,) = drill_from(f'[drill.a]\nsource="restic"\nrepo="{repo}"\npassword_file="{tmp_path / pw}"\nmax_age_hours=1\n{extra}\n'
+def restic_backup(tmp_path, repo, src, extra="", pw="pw"):
+    (d,) = backup_from(f'[backup.a]\nsource="restic"\nrepo="{repo}"\npassword_file="{tmp_path / pw}"\nmax_age_hours=1\n{extra}\n'
                       + CHECKS.format(data=str(src).lstrip("/")), tmp_path)
     return d
 
 
 @needs("restic")
 def test_real_restic_passes(tmp_path, restic_repo, source_tree):
-    r = run_drill(restic_drill(tmp_path, restic_repo, source_tree))
+    r = run_test(restic_backup(tmp_path, restic_repo, source_tree))
     assert r.ok, r
 
 
 @needs("restic")
 def test_real_restic_tag_and_include(tmp_path, restic_repo, source_tree):
     extra = f'tag="nightly"\ninclude=["{source_tree}/photos", "{source_tree}/app.db"]'
-    r = run_drill(restic_drill(tmp_path, restic_repo, source_tree, extra))
+    r = run_test(restic_backup(tmp_path, restic_repo, source_tree, extra))
     assert r.ok, r
 
 
 @needs("restic")
 def test_real_restic_wrong_password(tmp_path, restic_repo, source_tree):
     (tmp_path / "bad").write_text("nope\n")
-    failed(run_drill(restic_drill(tmp_path, restic_repo, source_tree, pw="bad")))
+    failed(run_test(restic_backup(tmp_path, restic_repo, source_tree, pw="bad")))
 
 
 @needs("restic")
@@ -108,7 +108,7 @@ def test_real_restic_reads_a_read_only_repository(tmp_path, restic_repo, source_
     for d in dirs:
         d.chmod(0o555)
     try:
-        r = run_drill(restic_drill(tmp_path, restic_repo, source_tree))
+        r = run_test(restic_backup(tmp_path, restic_repo, source_tree))
         assert r.ok, r
     finally:
         for d in dirs:
@@ -119,7 +119,7 @@ def test_real_restic_reads_a_read_only_repository(tmp_path, restic_repo, source_
 @needs("restic")
 def test_real_restic_damaged_repo(tmp_path, restic_repo, source_tree):
     damage(restic_repo, "data")
-    failed(run_drill(restic_drill(tmp_path, restic_repo, source_tree)))
+    failed(run_test(restic_backup(tmp_path, restic_repo, source_tree)))
 
 
 # --- borg -----------------------------------------------------------------------------------
@@ -135,8 +135,8 @@ def borg_repo(tmp_path, source_tree, monkeypatch):
     return repo
 
 
-def borg_drill(tmp_path, repo, extra="", pw="pw"):
-    (d,) = drill_from(f'[drill.a]\nsource="borg"\nrepo="{repo}"\npassphrase_file="{tmp_path / pw}"\nmax_age_hours=1\n{extra}\n'
+def borg_backup(tmp_path, repo, extra="", pw="pw"):
+    (d,) = backup_from(f'[backup.a]\nsource="borg"\nrepo="{repo}"\npassphrase_file="{tmp_path / pw}"\nmax_age_hours=1\n{extra}\n'
                       + CHECKS.format(data="src"), tmp_path)
     return d
 
@@ -147,13 +147,13 @@ def test_real_borg_passes_in_any_time_zone(tmp_path, borg_repo, tz, monkeypatch)
     """borg prints local times without an offset; reading them as UTC shifts every snapshot's age."""
     import time
 
-    from restoredrill import backends
+    from backup_restore_tester import backends
 
     monkeypatch.setenv("TZ", tz)
     time.tzset()
     try:
-        d = borg_drill(tmp_path, borg_repo)
-        r = run_drill(d)
+        d = borg_backup(tmp_path, borg_repo)
+        r = run_test(d)
         assert r.ok, r
         snap = backends.restore(d, tmp_path / "out").snapshot
         assert abs((datetime.now(timezone.utc) - snap.time).total_seconds()) < 300
@@ -165,13 +165,13 @@ def test_real_borg_passes_in_any_time_zone(tmp_path, borg_repo, tz, monkeypatch)
 @needs("borg")
 def test_real_borg_wrong_passphrase(tmp_path, borg_repo):
     (tmp_path / "bad").write_text("nope\n")
-    failed(run_drill(borg_drill(tmp_path, borg_repo, pw="bad")))
+    failed(run_test(borg_backup(tmp_path, borg_repo, pw="bad")))
 
 
 @needs("borg")
 def test_real_borg_damaged_repo(tmp_path, borg_repo):
     damage(borg_repo, "data")
-    failed(run_drill(borg_drill(tmp_path, borg_repo)))
+    failed(run_test(borg_backup(tmp_path, borg_repo)))
 
 
 # --- kopia ----------------------------------------------------------------------------------
@@ -189,22 +189,22 @@ def kopia_cfg(tmp_path, source_tree, monkeypatch):
     return cfg
 
 
-def kopia_drill(tmp_path, cfg, pw="pw"):
-    (d,) = drill_from(f'[drill.a]\nsource="kopia"\nconfig_file="{cfg}"\npassword_file="{tmp_path / pw}"\nmax_age_hours=1\n'
+def kopia_backup(tmp_path, cfg, pw="pw"):
+    (d,) = backup_from(f'[backup.a]\nsource="kopia"\nconfig_file="{cfg}"\npassword_file="{tmp_path / pw}"\nmax_age_hours=1\n'
                       + CHECKS.format(data="."), tmp_path)
     return d
 
 
 @needs("kopia")
 def test_real_kopia_passes(tmp_path, kopia_cfg):
-    r = run_drill(kopia_drill(tmp_path, kopia_cfg))
+    r = run_test(kopia_backup(tmp_path, kopia_cfg))
     assert r.ok, r
 
 
 @needs("kopia")
 def test_real_kopia_wrong_password(tmp_path, kopia_cfg):
     (tmp_path / "bad").write_text("nope\n")
-    failed(run_drill(kopia_drill(tmp_path, kopia_cfg, pw="bad")))
+    failed(run_test(kopia_backup(tmp_path, kopia_cfg, pw="bad")))
 
 
 @needs("kopia")
@@ -216,4 +216,4 @@ def test_real_kopia_damaged_repo(tmp_path, kopia_cfg):
         raw = blob.read_bytes()
         blob.chmod(0o600)
         blob.write_bytes(raw[:64] + os.urandom(max(0, len(raw) - 64)))
-    failed(run_drill(kopia_drill(tmp_path, kopia_cfg)))
+    failed(run_test(kopia_backup(tmp_path, kopia_cfg)))

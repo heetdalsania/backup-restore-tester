@@ -58,5 +58,5 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv build
       - run: uvx twine check --strict dist/*
-      - run: uvx --from dist/*.whl restore-drill --version
-      - run: uvx --from dist/*.whl restore-drill demo
+      - run: uvx --from dist/*.whl backup-restore-tester --version
+      - run: uvx --from dist/*.whl backup-restore-tester demo

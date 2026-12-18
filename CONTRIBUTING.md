@@ -12,7 +12,7 @@ URLs, passwords and file names you don't want public.
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
-git clone https://github.com/heetdalsania/restore-drill && cd restore-drill
+git clone https://github.com/heetdalsania/backup-restore-tester && cd backup-restore-tester
 ```
 
 ```bash

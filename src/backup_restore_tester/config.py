@@ -1,14 +1,14 @@
-"""Drill configuration: a TOML file with one table per drill.
+"""Backup configuration: a TOML file with one table per backup.
 
 Example::
 
-    [drill.photos]
+    [backup.photos]
     source = "restic"
     repo = "/mnt/backup/restic"
     password_file = "~/keys/restic.pass"
     max_age_hours = 26
 
-    [[drill.photos.checks]]
+    [[backup.photos.checks]]
     type = "min_files"
     path = "srv/photos"
     count = 100
@@ -63,7 +63,7 @@ OPTIONAL_SOURCE_KEYS = {
     "kopia": {"binary", "password_file", "config_file", "snapshot_source", "snapshot"},
     "command": {"snapshot_time_command"},
 }
-DRILL_KEYS = {
+BACKUP_KEYS = {
     "source", "checks", "sandbox", "sandbox_root", "keep_sandbox", "keep_on_failure", "allow_empty", "max_age_hours",
     "timeout_seconds", "on_failure", "on_success", "min_free_gb", "docker_image", "docker_user", "docker_binary", "docker_network",
 }
@@ -87,7 +87,7 @@ INT_CHECK_KEYS = {"count", "bytes", "sample", "timeout", "status"}
 
 
 class ConfigError(ValueError):
-    """Raised for an invalid drill file. The message names the drill and the key."""
+    """Raised for an invalid config file. The message names the backup and the key."""
 
 
 @dataclass
@@ -104,7 +104,7 @@ class Check:
 
 
 @dataclass
-class Drill:
+class Backup:
     name: str
     source: str
     options: dict[str, Any]
@@ -156,7 +156,7 @@ def _reject_unknown(where: str, keys, known: set[str]) -> None:
 PATH_KEYS = {"path", "password_file", "passphrase_file", "config_file", "manifest"}
 
 
-def load(path: str | Path) -> list[Drill]:
+def load(path: str | Path) -> list[Backup]:
     path = Path(path)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -169,57 +169,57 @@ def load(path: str | Path) -> list[Drill]:
     return parse(data, base=path.parent.resolve())
 
 
-def parse(data: dict[str, Any], base: Path) -> list[Drill]:
-    drills_raw = data.get("drill")
-    if not isinstance(drills_raw, dict) or not drills_raw:
-        raise ConfigError("no drills defined: add at least one [drill.<name>] table")
-    _reject_unknown("drill file", data, {"drill", "defaults"})
+def parse(data: dict[str, Any], base: Path) -> list[Backup]:
+    backups_raw = data.get("backup")
+    if not isinstance(backups_raw, dict) or not backups_raw:
+        raise ConfigError("no backups defined: add at least one [backup.<name>] table")
+    _reject_unknown("config file", data, {"backup", "defaults"})
     defaults = data.get("defaults", {})
     if not isinstance(defaults, dict):
         raise ConfigError("defaults must be a table")
-    any_source = DRILL_KEYS.union(*OPTIONAL_SOURCE_KEYS.values(), *map(set, REQUIRED_SOURCE_KEYS.values()))
+    any_source = BACKUP_KEYS.union(*OPTIONAL_SOURCE_KEYS.values(), *map(set, REQUIRED_SOURCE_KEYS.values()))
     _reject_unknown("defaults", defaults, any_source)
-    drills = []
-    for name, raw in drills_raw.items():
+    backups = []
+    for name, raw in backups_raw.items():
         if not isinstance(raw, dict):
-            raise ConfigError(f"drill.{name} must be a table")
+            raise ConfigError(f"backup.{name} must be a table")
         source = raw.get("source", defaults.get("source"))
         if source in SOURCES:
-            known = DRILL_KEYS | OPTIONAL_SOURCE_KEYS[source] | set(REQUIRED_SOURCE_KEYS[source])
-            _reject_unknown(f"drill.{name}", raw, known)
+            known = BACKUP_KEYS | OPTIONAL_SOURCE_KEYS[source] | set(REQUIRED_SOURCE_KEYS[source])
+            _reject_unknown(f"backup.{name}", raw, known)
         merged = {**defaults, **raw}
-        drills.append(_parse_drill(name, merged, base))
-    return drills
+        backups.append(_parse_backup(name, merged, base))
+    return backups
 
 
-def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
+def _parse_backup(name: str, raw: dict[str, Any], base: Path) -> Backup:
     raw = dict(raw)
     source = raw.pop("source", None)
     if source not in SOURCES:
-        raise ConfigError(f"drill.{name}: source must be one of {sorted(SOURCES)}, got {source!r}")
+        raise ConfigError(f"backup.{name}: source must be one of {sorted(SOURCES)}, got {source!r}")
     for key in REQUIRED_SOURCE_KEYS[source]:
         if key not in raw:
-            raise ConfigError(f"drill.{name}: source '{source}' needs '{key}'")
+            raise ConfigError(f"backup.{name}: source '{source}' needs '{key}'")
 
     sandbox = raw.pop("sandbox", "tempdir")
     if sandbox not in SANDBOXES:
-        raise ConfigError(f"drill.{name}: sandbox must be one of {sorted(SANDBOXES)}")
+        raise ConfigError(f"backup.{name}: sandbox must be one of {sorted(SANDBOXES)}")
 
     for key in BOOL_KEYS & raw.keys():
         if not isinstance(raw[key], bool):
-            raise ConfigError(f"drill.{name}: {key} must be true or false")
+            raise ConfigError(f"backup.{name}: {key} must be true or false")
 
     checks_raw = raw.pop("checks", [])
     if not isinstance(checks_raw, list) or not all(isinstance(c, dict) for c in checks_raw):
-        raise ConfigError(f"drill.{name}: write each check as a [[drill.{name}.checks]] table")
+        raise ConfigError(f"backup.{name}: write each check as a [[backup.{name}.checks]] table")
     checks = []
     for i, c in enumerate(checks_raw):
         c = dict(c)
         ctype = c.pop("type", None)
         if ctype not in CHECK_TYPES:
-            raise ConfigError(f"drill.{name}.checks[{i}]: type must be one of {sorted(CHECK_TYPES)}")
+            raise ConfigError(f"backup.{name}.checks[{i}]: type must be one of {sorted(CHECK_TYPES)}")
         cname = c.pop("name", "")
-        where = f"drill.{name}.checks[{i}] ({ctype})"
+        where = f"backup.{name}.checks[{i}] ({ctype})"
         required, optional = CHECK_KEYS[ctype]
         _reject_unknown(where, c, required | optional)
         for key in sorted(required - c.keys()):
@@ -240,7 +240,7 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
             if isinstance(c["max_age_hours"], bool) or not isinstance(c["max_age_hours"], int | float) or c["max_age_hours"] <= 0:
                 raise ConfigError(f"{where}: max_age_hours must be a number above 0")
             if source == "sqlite":
-                raise ConfigError(f"{where}: a sqlite source is copied as a new file; use max_age_hours on the drill instead")
+                raise ConfigError(f"{where}: a sqlite source is copied as a new file; use max_age_hours on the backup instead")
         if "manifest" in c:
             c["manifest"] = expand(c["manifest"], base)
         checks.append(Check(type=ctype, options=c, name=cname))
@@ -252,9 +252,9 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
         try:
             return cast(v)
         except (TypeError, ValueError):
-            raise ConfigError(f"drill.{name}: {key} must be a number") from None
+            raise ConfigError(f"backup.{name}: {key} must be a number") from None
 
-    drill = Drill(
+    backup = Backup(
         name=name,
         source=source,
         options={},
@@ -269,7 +269,7 @@ def _parse_drill(name: str, raw: dict[str, Any], base: Path) -> Drill:
         on_success=raw.pop("on_success", None),
         min_free_gb=pop_num("min_free_gb", float, 1.0),
     )
-    if sandbox == "docker" and not drill.docker_image:
-        raise ConfigError(f"drill.{name}: sandbox 'docker' needs docker_image")
-    drill.options = {k: (expand_repo(v, base) if k == "repo" else expand(v, base) if k in PATH_KEYS else v) for k, v in raw.items()}
-    return drill
+    if sandbox == "docker" and not backup.docker_image:
+        raise ConfigError(f"backup.{name}: sandbox 'docker' needs docker_image")
+    backup.options = {k: (expand_repo(v, base) if k == "repo" else expand(v, base) if k in PATH_KEYS else v) for k, v in raw.items()}
+    return backup
